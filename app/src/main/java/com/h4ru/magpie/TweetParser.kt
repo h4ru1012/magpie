@@ -1,0 +1,106 @@
+package com.h4ru.magpie
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Video(
+    val mediaId: String,
+    val url: String,
+    val bitrate: Int,
+    val durationMs: Long,
+    val thumb: String?,
+)
+
+sealed interface ParseResult {
+    data class Found(val author: String?, val text: String?, val videos: List<Video>) : ParseResult
+    /** The tweet is in the response but carries no video. */
+    data object NoVideo : ParseResult
+    /** X answered with a placeholder instead of the tweet (age gate, protected, deleted). */
+    data class Blocked(val reason: String?) : ParseResult
+    /** This response does not mention the tweet. */
+    data object NotHere : ParseResult
+}
+
+/**
+ * Reads the JSON that x.com's own page receives. X renames queries and moves fields
+ * often, so this searches by shape (rest_id, video_info.variants) and not by path.
+ */
+object TweetParser {
+    private val LINK = Regex("""(?:twitter|x)\.com/(?:i/(?:web/)?|[^/\s]+/)status(?:es)?/(\d+)""", RegexOption.IGNORE_CASE)
+    private val BLOCKED_TYPES = setOf("TweetTombstone", "TweetUnavailable")
+
+    fun tweetId(text: String): String? = LINK.find(text)?.groupValues?.get(1)
+
+    fun parse(body: String, tweetId: String): ParseResult {
+        val root = try { JSONObject(body) } catch (_: Exception) { return ParseResult.NotHere }
+
+        val tweets = mutableListOf<JSONObject>()
+        walk(root) { if (it.optString("rest_id") == tweetId) tweets += it }
+
+        for (tweet in tweets) {
+            val media = mutableListOf<JSONObject>()
+            walk(tweet) { if (it.optJSONObject("video_info")?.has("variants") == true) media += it }
+            // A quoted tweet sits inside this one. Use its video only if this tweet has none.
+            val own = media.filter { "/status/$tweetId/" in it.optString("expanded_url") }
+            val videos = own.ifEmpty { media }.mapNotNull(::toVideo).distinctBy { it.mediaId }
+            if (videos.isNotEmpty()) {
+                return ParseResult.Found(firstString(tweet, "screen_name"), firstString(tweet, "full_text"), videos)
+            }
+        }
+
+        // Checked before NoVideo: a blocked answer can still carry the tweet's rest_id.
+        var blocked: ParseResult.Blocked? = null
+        val scope: List<JSONObject> = tweets.ifEmpty { entriesFor(root, tweetId) }
+        for (o in scope) walk(o) {
+            if (blocked == null && it.optString("__typename") in BLOCKED_TYPES) {
+                blocked = ParseResult.Blocked(
+                    it.optString("reason").ifEmpty { firstString(it, "text") },
+                )
+            }
+        }
+        blocked?.let { return it }
+        return if (tweets.isEmpty()) ParseResult.NotHere else ParseResult.NoVideo
+    }
+
+    private fun entriesFor(root: JSONObject, tweetId: String): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        walk(root) { if (it.optString("entryId") == "tweet-$tweetId") out += it }
+        return out
+    }
+
+    private fun toVideo(media: JSONObject): Video? {
+        val info = media.getJSONObject("video_info")
+        val variants = info.optJSONArray("variants") ?: return null
+        val best = (0 until variants.length())
+            .mapNotNull { variants.optJSONObject(it) }
+            .filter { it.optString("content_type") == "video/mp4" && it.optString("url").startsWith("https://") }
+            .maxByOrNull { it.optInt("bitrate", 0) } ?: return null
+        return Video(
+            mediaId = media.optString("id_str").ifEmpty { best.getString("url") },
+            url = best.getString("url"),
+            bitrate = best.optInt("bitrate", 0),
+            durationMs = info.optLong("duration_millis", 0),
+            thumb = media.optString("media_url_https").ifEmpty { null },
+        )
+    }
+
+    private fun firstString(o: JSONObject, key: String): String? {
+        var hit: String? = null
+        walk(o) { if (hit == null) hit = (it.opt(key) as? String)?.ifEmpty { null } }
+        return hit
+    }
+
+    private fun walk(node: Any?, visit: (JSONObject) -> Unit) {
+        when (node) {
+            is JSONObject -> {
+                visit(node)
+                for (k in node.keys()) walk(node.opt(k), visit)
+            }
+            is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i), visit)
+            // Video cards carry their media as JSON inside a string.
+            is String -> if (node.startsWith("{") && "video_info" in node) {
+                try { walk(JSONObject(node), visit) } catch (_: Exception) { }
+            }
+        }
+    }
+}

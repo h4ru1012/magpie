@@ -1,0 +1,93 @@
+package com.h4ru.magpie
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+
+/** A plain browser window for X's own pages: login and the sensitive-content setting. */
+class WebActivity : ComponentActivity() {
+    private lateinit var web: WebView
+    private var finishing = false
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val login = intent.getBooleanExtra(EXTRA_LOGIN, false)
+
+        val host = TextView(this).apply {
+            textSize = 13f
+            val p = (12 * resources.displayMetrics.density).toInt()
+            setPadding(p, p, p, p)
+        }
+        web = WebView(this)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.allowFileAccess = false
+        web.settings.allowContentAccess = false
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                request.url.scheme != "https"
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = check(url)
+            override fun onPageFinished(view: WebView, url: String) = check(url)
+
+            private fun check(url: String) {
+                host.text = url.toUri().host.orEmpty() + if (login) "  ·  아이디·비밀번호로 로그인 (Google 버튼은 안 됨)" else ""
+                if (login && !finishing && Session.loggedIn()) {
+                    finishing = true
+                    Session.save()
+                    Toast.makeText(this@WebActivity, "로그인됐습니다", Toast.LENGTH_SHORT).show()
+                    setResult(Activity.RESULT_OK)
+                    finish()
+                }
+            }
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(host)
+            addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val i = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            v.setPadding(i.left, i.top, i.right, i.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        setContentView(root)
+        onBackPressedDispatcher.addCallback(this) { if (web.canGoBack()) web.goBack() else finish() }
+        web.loadUrl(if (login) Session.LOGIN else Session.SENSITIVE)
+    }
+
+    override fun onPause() {
+        Session.save()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val EXTRA_LOGIN = "login"
+        fun login(context: Context) = Intent(context, WebActivity::class.java).putExtra(EXTRA_LOGIN, true)
+        fun sensitive(context: Context) = Intent(context, WebActivity::class.java)
+    }
+}

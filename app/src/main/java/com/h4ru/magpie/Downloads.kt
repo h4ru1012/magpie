@@ -1,0 +1,98 @@
+package com.h4ru.magpie
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import android.webkit.CookieManager
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+/**
+ * Saves into Movies/Magpie. Android's DownloadManager is not used: X's video host sends
+ * no ETag, and without one DownloadManager gives up (error 1008) at the first interruption.
+ */
+class Downloads(context: Context) {
+    private val resolver = context.contentResolver
+
+    fun name(tweetId: String, author: String?, index: Int): String =
+        listOf(author ?: "x", tweetId, "${index + 1}").joinToString("_").replace(Regex("[^A-Za-z0-9_-]"), "_") + ".mp4"
+
+    suspend fun save(name: String, video: Video, onProgress: (Float) -> Unit): Uri = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Magpie")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+            ?: throw IOException("저장 공간에 파일을 만들 수 없습니다")
+        var saved = false
+        try {
+            resolver.openFileDescriptor(uri, "rw")!!.use { fd ->
+                FileOutputStream(fd.fileDescriptor).use { fetch(video.url, it, onProgress) }
+            }
+            resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+            saved = true
+            uri
+        } finally {
+            if (!saved) resolver.delete(uri, null, null)
+        }
+    }
+
+    private suspend fun fetch(url: String, out: FileOutputStream, onProgress: (Float) -> Unit) {
+        var done = 0L
+        var total = -1L
+        var failures = 0
+        while (total < 0 || done < total) {
+            val before = done
+            try {
+                val c = URL(url).openConnection() as HttpURLConnection
+                try {
+                    c.connectTimeout = 15_000
+                    c.readTimeout = 20_000
+                    c.setRequestProperty("Accept-Encoding", "identity")
+                    // Only cookies X itself set for the video host, if any.
+                    CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
+                    if (done > 0) c.setRequestProperty("Range", "bytes=$done-")
+                    val code = c.responseCode
+                    if (code in 400..499 && code != 408 && code != 429) throw ExtractException("영상 서버가 거절했습니다 ($code)")
+                    when (code) {
+                        206 -> Unit
+                        200 -> { done = 0; out.channel.truncate(0); total = c.contentLengthLong }
+                        else -> throw IOException("HTTP $code")
+                    }
+                    out.channel.position(done)
+                    val buffer = ByteArray(64 * 1024)
+                    c.inputStream.use { input ->
+                        while (true) {
+                            kotlin.coroutines.coroutineContext.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            done += n
+                            if (total > 0) onProgress(done.toFloat() / total)
+                        }
+                    }
+                    if (total < 0) total = done // The server did not say; end of stream is the end.
+                } finally {
+                    c.disconnect()
+                }
+                if (done < total) throw IOException("연결이 끊겼습니다")
+            } catch (e: IOException) {
+                failures = if (done > before) 1 else failures + 1
+                if (failures > MAX_FAILURES) throw IOException("네트워크가 끊겨 받지 못했습니다", e)
+                delay(failures * 2_000L)
+            }
+        }
+    }
+
+    private companion object { const val MAX_FAILURES = 6 }
+}
