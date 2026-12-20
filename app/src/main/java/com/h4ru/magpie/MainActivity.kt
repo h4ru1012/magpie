@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -32,7 +35,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,37 +43,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
-/** One shared tweet. */
-class Item(val tweetId: String) {
-    var title by mutableStateOf("트윗 $tweetId")
-    var state by mutableStateOf("영상 찾는 중")
-    var progress by mutableStateOf<Float?>(null)
-    var busy by mutableStateOf(true)
-    var failed by mutableStateOf(false)
-    var files by mutableStateOf<List<Uri>>(emptyList())
-}
-
-/** Test UI. The real design replaces [Screen]; everything below it stays. */
+/** Test UI. The real design replaces [Screen]; [Work] stays. */
 class MainActivity : ComponentActivity() {
-    private lateinit var extractor: Extractor
-    private lateinit var downloads: Downloads
-    private val items = mutableStateListOf<Item>()
+    private lateinit var work: Work
+    private lateinit var root: FrameLayout
+    private var siteLogins by mutableStateOf<Set<Site>>(emptySet())
     private var loggedIn by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val root = FrameLayout(this)
-        extractor = Extractor(root)
-        downloads = Downloads(this)
+        root = FrameLayout(this)
+        work = Work.get(this)
         val match = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         root.addView(ComposeView(this).apply { setContent { Screen() } }, match)
         setContentView(root, match)
+        work.extractor.attach(root)
         if (savedInstanceState == null) receive(intent)
+    }
+
+    override fun onDestroy() {
+        work.extractor.detach(root)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -81,65 +75,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshLogins()
+    }
+
+    private fun refreshLogins() {
         loggedIn = Session.loggedIn()
+        siteLogins = Site.entries.filter(Session::loggedIn).toSet()
     }
 
     private fun receive(intent: Intent) {
-        if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT)?.let(::add)
-    }
-
-    private fun add(text: String): Boolean {
-        val id = TweetParser.tweetId(text)
-        if (id == null) {
-            toast("트윗 링크가 아닙니다")
-            return false
-        }
-        if (items.any { it.tweetId == id && it.busy }) return true
-        items.removeAll { it.tweetId == id && it.failed }
-        val item = Item(id)
-        items.add(0, item)
-        fetch(item)
-        return true
-    }
-
-    private fun fetch(item: Item) {
-        KeepAliveService.start(this)
-        lifecycleScope.launch {
-            try {
-                val found = extractor.extract(item.tweetId)
-                item.title = listOfNotNull(found.author?.let { "@$it" }, found.text?.replace('\n', ' ')).joinToString("  ")
-                    .ifEmpty { item.title }
-                val count = found.videos.size
-                found.videos.forEachIndexed { i, video ->
-                    item.state = if (count == 1) "받는 중" else "받는 중 ${i + 1}/$count"
-                    item.files += downloads.save(downloads.name(item.tweetId, found.author, i), video) {
-                        item.progress = (i + it) / count
-                    }
-                }
-                item.state = "저장됨 ${count}개 · Movies/Magpie"
-                item.progress = null
-                item.busy = false
-                toast("영상 ${count}개를 저장했습니다")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                item.fail(e.message ?: "알 수 없는 오류")
-                toast(item.state)
-            } finally {
-                if (items.none { it.busy }) KeepAliveService.stop(this@MainActivity)
-            }
-        }
-    }
-
-    private fun Item.fail(message: String) {
-        state = message
-        progress = null
-        busy = false
-        failed = true
+        if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT)?.let(work::add)
     }
 
     private fun play(uri: Uri) {
-        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         try { startActivity(view) } catch (_: Exception) { toast("영상을 열 앱이 없습니다") }
     }
 
@@ -153,17 +102,25 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.safeDrawingPadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
                     Text("Magpie (테스트)", style = MaterialTheme.typography.titleLarge)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (loggedIn) "X 로그인됨" else "로그인 안 됨", Modifier.weight(1f))
+                        Text(if (loggedIn) "X 로그인됨" else "X 로그인 안 됨", Modifier.weight(1f))
                         if (loggedIn) {
-                            TextButton({ startActivity(WebActivity.sensitive(this@MainActivity)) }) { Text("민감한 콘텐츠 설정") }
-                            TextButton({ Session.logout { loggedIn = Session.loggedIn() } }) { Text("로그아웃") }
+                            TextButton({ startActivity(WebActivity.sensitive(this@MainActivity)) }) { Text("민감한 콘텐츠") }
+                            TextButton({ Session.logout { refreshLogins() } }) { Text("모두 로그아웃") }
                         } else {
                             TextButton({ startActivity(WebActivity.login(this@MainActivity)) }) { Text("로그인") }
                         }
                     }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                        FilterChip(work.fullQuality, work::toggleQuality, { Text(if (work.fullQuality) "화질: 최고 (4K까지)" else "화질: 1080p까지") })
+                        Site.entries.forEach { site ->
+                            FilterChip(site in siteLogins, { startActivity(WebActivity.login(this@MainActivity, site)) }, {
+                                Text(site.label + if (site in siteLogins) " 로그인됨" else " 로그인")
+                            })
+                        }
+                    }
                     OutlinedTextField(
                         url, { url = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("트윗 링크") },
+                        label = { Text("영상 링크 (X, YouTube, Reddit …)") },
                         trailingIcon = {
                             TextButton({
                                 val clip = getSystemService(ClipboardManager::class.java).primaryClip
@@ -171,9 +128,9 @@ class MainActivity : ComponentActivity() {
                             }) { Text("붙여넣기") }
                         },
                     )
-                    Button({ if (add(url)) url = "" }, Modifier.fillMaxWidth(), enabled = url.isNotBlank()) { Text("받기") }
-                    Text("X 앱에서 공유 → Magpie를 눌러도 됩니다", style = MaterialTheme.typography.bodySmall)
-                    LazyColumn { items(items) { Row(it) } }
+                    Button({ if (work.add(url)) url = "" }, Modifier.fillMaxWidth(), enabled = url.isNotBlank()) { Text("받기") }
+                    Text("다른 앱에서 공유 → Magpie를 눌러도 됩니다", style = MaterialTheme.typography.bodySmall)
+                    LazyColumn { items(work.items) { Row(it) } }
                 }
                 // Leaving must not kill the activity while the hidden page is loading.
                 BackHandler { moveTaskToBack(true) }
@@ -195,8 +152,9 @@ class MainActivity : ComponentActivity() {
                 else LinearProgressIndicator({ p }, Modifier.fillMaxWidth())
             }
             Row {
-                if (item.failed) TextButton({ add("https://x.com/i/status/${item.tweetId}") }) { Text("다시 시도") }
-                else if (!item.busy) item.files.forEachIndexed { i, uri ->
+                if (item.failed) TextButton({ work.add(item.url) }) { Text("다시 시도") }
+                else if (item.busy) TextButton({ item.job?.cancel() }) { Text("취소") }
+                else item.files.forEachIndexed { i, uri ->
                     TextButton({ play(uri) }) { Text(if (item.files.size == 1) "재생" else "재생 ${i + 1}") }
                 }
             }

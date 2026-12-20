@@ -28,7 +28,10 @@ class WebActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val login = intent.getBooleanExtra(EXTRA_LOGIN, false)
+        val start = intent.getStringExtra(EXTRA_URL) ?: return finish()
+        val cookieUrl = intent.getStringExtra(EXTRA_COOKIE_URL)
+        val cookieName = intent.getStringExtra(EXTRA_COOKIE)
+        val login = cookieUrl != null && cookieName != null
 
         val host = TextView(this).apply {
             textSize = 13f
@@ -49,7 +52,7 @@ class WebActivity : ComponentActivity() {
 
             private fun check(url: String) {
                 host.text = url.toUri().host.orEmpty() + if (login) "  ·  아이디·비밀번호로 로그인 (Google 버튼은 안 됨)" else ""
-                if (login && !finishing && Session.loggedIn()) {
+                if (login && !finishing && Session.has(cookieUrl!!, cookieName!!)) {
                     finishing = true
                     Session.save()
                     Toast.makeText(this@WebActivity, "로그인됐습니다", Toast.LENGTH_SHORT).show()
@@ -71,7 +74,7 @@ class WebActivity : ComponentActivity() {
         }
         setContentView(root)
         onBackPressedDispatcher.addCallback(this) { if (web.canGoBack()) web.goBack() else finish() }
-        web.loadUrl(if (login) Session.LOGIN else Session.SENSITIVE)
+        web.loadUrl(start)
     }
 
     override fun onPause() {
@@ -80,14 +83,24 @@ class WebActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        (web.parent as? ViewGroup)?.removeView(web)
-        web.destroy()
+        if (::web.isInitialized) {
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.destroy()
+        }
         super.onDestroy()
     }
 
     companion object {
-        private const val EXTRA_LOGIN = "login"
-        fun login(context: Context) = Intent(context, WebActivity::class.java).putExtra(EXTRA_LOGIN, true)
-        fun sensitive(context: Context) = Intent(context, WebActivity::class.java)
+        private const val EXTRA_URL = "url"
+        private const val EXTRA_COOKIE_URL = "cookieUrl"
+        private const val EXTRA_COOKIE = "cookie"
+
+        private fun login(context: Context, page: String, cookieUrl: String, cookie: String) =
+            Intent(context, WebActivity::class.java)
+                .putExtra(EXTRA_URL, page).putExtra(EXTRA_COOKIE_URL, cookieUrl).putExtra(EXTRA_COOKIE, cookie)
+
+        fun login(context: Context) = login(context, Session.LOGIN, Session.HOME, "auth_token")
+        fun login(context: Context, site: Site) = login(context, site.login, "https://www.${site.domain}", site.cookie)
+        fun sensitive(context: Context) = Intent(context, WebActivity::class.java).putExtra(EXTRA_URL, Session.SENSITIVE)
     }
 }

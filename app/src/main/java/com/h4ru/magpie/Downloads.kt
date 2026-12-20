@@ -25,21 +25,28 @@ class Downloads(context: Context) {
     fun name(tweetId: String, author: String?, index: Int): String =
         listOf(author ?: "x", tweetId, "${index + 1}").joinToString("_").replace(Regex("[^A-Za-z0-9_-]"), "_") + ".mp4"
 
-    suspend fun save(name: String, video: Video, onProgress: (Float) -> Unit): Uri = withContext(Dispatchers.IO) {
+    suspend fun save(name: String, video: Video, onProgress: (Float) -> Unit): Uri =
+        store(name, "video/mp4") { fetch(video.url, it, onProgress) }
+
+    suspend fun save(local: LocalFile): Uri =
+        store(local.file.name, local.mime) { out -> local.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
+
+    private suspend fun store(name: String, mime: String, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
+        val audio = mime.startsWith("audio/")
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Magpie")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, (if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES) + "/Magpie")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-            ?: throw IOException("저장 공간에 파일을 만들 수 없습니다")
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        val uri = resolver.insert(
+            if (audio) MediaStore.Audio.Media.getContentUri(volume) else MediaStore.Video.Media.getContentUri(volume), values,
+        ) ?: throw IOException("저장 공간에 파일을 만들 수 없습니다")
         var saved = false
         try {
-            resolver.openFileDescriptor(uri, "rw")!!.use { fd ->
-                FileOutputStream(fd.fileDescriptor).use { fetch(video.url, it, onProgress) }
-            }
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+            resolver.openFileDescriptor(uri, "rw")!!.use { fd -> FileOutputStream(fd.fileDescriptor).use { write(it) } }
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             saved = true
             uri
         } finally {

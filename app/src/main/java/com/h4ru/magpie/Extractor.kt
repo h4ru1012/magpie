@@ -1,6 +1,7 @@
 package com.h4ru.magpie
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
@@ -30,8 +31,27 @@ class ExtractException(message: String) : Exception(message)
  * that x.com's page loads for itself. No request is forged, so nothing here depends
  * on query ids or tokens.
  */
-class Extractor(private val host: ViewGroup) {
+class Extractor(private val app: Context) {
     private val mutex = Mutex()
+    private var host: ViewGroup? = null
+    private var current: WebView? = null
+
+    /** Pages load more reliably inside a window, so borrow the app's screen while there is one. */
+    fun attach(root: ViewGroup) {
+        host = root
+        current?.let(::place)
+    }
+
+    fun detach(root: ViewGroup) {
+        if (host !== root) return
+        host = null
+        current?.let(root::removeView)
+    }
+
+    private fun place(web: WebView) {
+        (web.parent as? ViewGroup)?.removeView(web)
+        host?.addView(web, 0, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
 
     suspend fun extract(tweetId: String): ParseResult.Found = mutex.withLock {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) ||
@@ -66,7 +86,8 @@ class Extractor(private val host: ViewGroup) {
                 else "X에서 응답이 없습니다. 로그인한 뒤 다시 시도해 주세요",
             )
         } finally {
-            host.removeView(web)
+            current = null
+            (web.parent as? ViewGroup)?.removeView(web)
             web.destroy()
         }
     }
@@ -83,7 +104,7 @@ class Extractor(private val host: ViewGroup) {
 
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
     private fun open(done: CompletableDeferred<ParseResult>, onBody: (String) -> Unit): WebView {
-        val web = WebView(host.context)
+        val web = WebView(app)
         web.isFocusable = false
         web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         web.settings.javaScriptEnabled = true
@@ -107,7 +128,8 @@ class Extractor(private val host: ViewGroup) {
             message.data?.let(onBody)
         }
         WebViewCompat.addDocumentStartJavaScript(web, HOOK, ORIGINS)
-        host.addView(web, 0, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        current = web
+        place(web)
         return web
     }
 
