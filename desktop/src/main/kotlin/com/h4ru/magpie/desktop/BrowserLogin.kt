@@ -4,6 +4,7 @@ import java.io.File
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentHashMap
@@ -19,7 +20,8 @@ import org.json.JSONObject
  * Chromium, Brave). It runs as its own app window on a profile of this app's own,
  * so the user's everyday browser is not touched. The login cookies are read through
  * the browser's DevTools protocol, which only listens on this computer, and only
- * while the window is open.
+ * while the window is open. The profile is deleted afterwards, so the login is kept
+ * in one place (the cookie file) and logging out really forgets it.
  */
 object BrowserLogin {
     fun browser(): File? {
@@ -44,8 +46,8 @@ object BrowserLogin {
 
     suspend fun login(login: Login): Result = withContext<Result>(Dispatchers.IO) {
         val exe = browser() ?: return@withContext Result.Failed("Edge·Chrome 같은 브라우저를 찾지 못했습니다")
-        val profile = File(Paths.web, "chromium").apply { mkdirs() }
-        val portFile = File(profile, "DevToolsActivePort").apply { delete() }
+        val profile = File(profileRoot(exe), UUID.randomUUID().toString()).apply { mkdirs() }
+        val portFile = File(profile, "DevToolsActivePort")
         val p = ProcessBuilder(
             exe.path,
             "--user-data-dir=${profile.path}",
@@ -73,11 +75,17 @@ object BrowserLogin {
                         return@withContext Result.Closed
                     }
                     val mine = (0 until cookies.length()).map { cookies.getJSONObject(it) }.filter { matches(it.optString("domain"), login.domain) }
-                    if (System.getenv("MAGPIE_DEBUG") != null) System.err.println("cookies ${cookies.length()}, ${login.domain}: ${mine.map { it.optString("name") }}")
                     if (mine.any { it.optString("name") == login.cookie && it.optString("value").isNotEmpty() }) {
                         write(Paths.cookieFile(login.domain), mine)
                         runCatching { ws.call("Browser.close") }
                         return@withContext Result.Done
+                    }
+                    // Edge may stay alive in the background after its last window is closed.
+                    val targets = runCatching { ws.call("Target.getTargets").getJSONArray("targetInfos") }.getOrNull()
+                    val open = targets != null && (0 until targets.length()).any { targets.getJSONObject(it).optString("type") == "page" }
+                    if (!open) {
+                        runCatching { ws.call("Browser.close") }
+                        return@withContext Result.Closed
                     }
                     delay(1200)
                 }
@@ -88,10 +96,18 @@ object BrowserLogin {
             }
         } finally {
             if (!p.waitFor(3, TimeUnit.SECONDS)) {
-                p.descendants().forEach { it.destroy() }
-                p.destroy()
+                p.descendants().forEach { it.destroyForcibly() }
+                p.destroyForcibly()
             }
+            // The browser lets go of its files a moment after it exits.
+            for (i in 1..20) { if (profile.deleteRecursively()) break; Thread.sleep(150) }
         }
+    }
+
+    /** Ubuntu's Chromium is a snap, which cannot open hidden folders like ~/.local. */
+    private fun profileRoot(exe: File): File {
+        val snap = !Paths.windows && exe.name.startsWith("chromium") && File("/snap/bin/chromium").exists()
+        return if (snap) File(System.getProperty("user.home"), "snap/chromium/common/magpie-login") else Paths.web
     }
 
     private fun matches(cookieDomain: String, domain: String): Boolean {

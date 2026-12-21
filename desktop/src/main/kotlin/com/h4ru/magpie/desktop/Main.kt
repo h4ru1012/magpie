@@ -163,6 +163,7 @@ fun Screen() {
     var logins by remember { mutableIntStateOf(0) } // bumped to re-read login state
     var engine by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
+    var loggingIn by remember { mutableStateOf(false) }
     var firefox by remember { mutableStateOf(Settings.firefox) }
 
     LaunchedEffect(Unit) {
@@ -200,8 +201,8 @@ fun Screen() {
             logins.let { _ ->
                 Login.all.forEach { l ->
                     val on = l.loggedIn
-                    FilterChip(selected = on, onClick = {
-                        if (on) { Paths.cookieFile(l.domain).delete(); logins++ } else openLogin(l, { note = it }) { logins++ }
+                    FilterChip(selected = on, enabled = on || !loggingIn, onClick = {
+                        if (on) { Paths.cookieFile(l.domain).delete(); logins++ } else { loggingIn = true; openLogin(l, { note = it }) { logins++; loggingIn = false } }
                     }, label = { Text(if (on) "${l.label} 로그아웃" else "${l.label} 로그인") })
                 }
             }

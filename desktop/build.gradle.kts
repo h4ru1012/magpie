@@ -29,7 +29,8 @@ compose.desktop {
             targetFormats(TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Magpie"
             packageVersion = "0.3.0"
-            description = "X·유튜브 등 영상 받기"
+            // ASCII only: the MSI tables cannot hold Korean (WiX error 311).
+            description = "Video downloader for X, YouTube and more"
             vendor = "h4ru"
             // https (jdk.crypto.ec), Korean console output (jdk.charsets), Compose (jdk.unsupported).
             modules("java.net.http", "java.naming", "jdk.crypto.ec", "jdk.charsets", "jdk.unsupported")

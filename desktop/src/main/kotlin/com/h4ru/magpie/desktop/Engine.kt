@@ -22,10 +22,13 @@ object Engine {
         Tools.ensure { text, p -> if (text.isNotEmpty()) { listener.state(text); listener.progress(p) } }
         listener.state("영상 찾는 중")
         listener.progress(null)
-        val work = File(Paths.work, UUID.randomUUID().toString()).apply { mkdirs() }
+        val id = UUID.randomUUID().toString()
+        val work = File(Paths.work, id).apply { mkdirs() }
+        // yt-dlp rewrites the cookie file it is given, so every download gets its own copy.
+        val jar = File(Paths.work, "$id.cookies")
         try {
             val login = Login.forUrl(url)
-            val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { it.isFile }
+            val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { it.isFile }?.copyTo(jar)
             val cmd = buildList {
                 add(Tools.ytdlp.path)
                 addAll(Ytdlp.options(if (Settings.best) null else 1080, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path))
@@ -78,7 +81,9 @@ object Engine {
             val dir = Settings.saveDir.apply { mkdirs() }
             return made.map { f -> unique(dir, f.name).also { f.copyTo(it); f.delete() } }
         } finally {
-            work.deleteRecursively()
+            jar.delete()
+            // After a cancel the killed programs may hold their files for a moment.
+            for (i in 1..20) { if (work.deleteRecursively()) break; Thread.sleep(100) }
         }
     }
 
