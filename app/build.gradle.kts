@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -17,10 +18,25 @@ android {
         versionName = property("magpie.version") as String
     }
 
+    val ks = rootProject.file("local.properties").takeIf { it.isFile }?.let { f ->
+        val p = Properties(); f.reader().use { p.load(it) }; p.getProperty("magpie.keystore")
+    }
+    if (ks != null) {
+        val p = Properties(); rootProject.file("local.properties").reader().use { p.load(it) }
+        signingConfigs {
+            create("release") {
+                storeFile = rootProject.file(ks)
+                storePassword = p.getProperty("magpie.storePassword")
+                keyAlias = p.getProperty("magpie.keyAlias")
+                keyPassword = p.getProperty("magpie.keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

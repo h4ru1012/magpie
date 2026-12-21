@@ -12,6 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** One shared link. [tweetId] is set for X; everything else goes to [SiteEngine]. */
 class Item(val url: String, val tweetId: String?) {
@@ -62,12 +64,15 @@ class Work private constructor(private val app: Context) {
                 item.state = "저장됨 ${item.files.size}개"
                 item.progress = null
                 item.busy = false
+                persist()
                 toast("${item.files.size}개를 저장했습니다")
             } catch (e: CancellationException) {
                 item.fail("받기를 취소했습니다")
+                persist()
                 throw e
             } catch (e: Exception) {
                 item.fail(e.message ?: "알 수 없는 오류")
+                persist()
                 toast(item.state)
             } finally {
                 if (items.none { it.busy }) KeepAliveService.stop(app)
@@ -106,6 +111,8 @@ class Work private constructor(private val app: Context) {
         }
     }
 
+    fun remove(item: Item) { items.remove(item); persist() }
+
     private fun Item.fail(message: String) {
         state = message
         progress = null
@@ -115,11 +122,48 @@ class Work private constructor(private val app: Context) {
 
     private fun toast(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
 
+    private fun persist() {
+        val arr = JSONArray()
+        for (item in items) {
+            if (item.busy) continue
+            arr.put(JSONObject().apply {
+                put("url", item.url)
+                put("tweetId", item.tweetId ?: JSONObject.NULL)
+                put("title", item.title)
+                put("state", item.state)
+                put("failed", item.failed)
+                put("files", JSONArray(item.files.map { it.toString() }))
+            })
+        }
+        prefs.edit { putString(HISTORY, arr.toString()) }
+    }
+
+    private fun restore() {
+        val json = prefs.getString(HISTORY, null) ?: return
+        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("url").ifEmpty { continue }
+            val tweetId = o.opt("tweetId")?.takeIf { it != JSONObject.NULL }?.toString()
+            val item = Item(url, tweetId).apply {
+                title = o.optString("title", url)
+                state = o.optString("state", "")
+                failed = o.optBoolean("failed", false)
+                busy = false
+                files = o.optJSONArray("files")?.let { a ->
+                    (0 until a.length()).mapNotNull { idx -> runCatching { Uri.parse(a.getString(idx)) }.getOrNull() }
+                } ?: emptyList()
+            }
+            items.add(item)
+        }
+    }
+
     companion object {
         private const val FULL = "full"
+        private const val HISTORY = "history"
         private var instance: Work? = null
 
         /** Main thread only. */
-        fun get(context: Context): Work = instance ?: Work(context.applicationContext).also { instance = it }
+        fun get(context: Context): Work = instance ?: Work(context.applicationContext).also { it.restore(); instance = it }
     }
 }

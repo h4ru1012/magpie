@@ -20,6 +20,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,8 +78,15 @@ fun main(args: Array<String>) {
             title = Paths.appName,
             icon = remember { BitmapPainter(Item::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) },
         ) {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF111111), secondary = Color(0xFF2F6BFF))) {
-                Surface(Modifier.fillMaxSize(), color = Color.White) { Screen() }
+            val dark = isSystemInDarkTheme()
+            val colors = if (dark) darkColorScheme(
+                primary = Color(0xFFE0E0E0), secondary = Color(0xFF5B8FFF),
+                background = Color(0xFF1A1A1A), surface = Color(0xFF242424),
+                onBackground = Color(0xFFE0E0E0), onSurface = Color(0xFFE0E0E0),
+                error = Color(0xFFEF5350),
+            ) else lightColorScheme(primary = Color(0xFF111111), secondary = Color(0xFF2F6BFF))
+            MaterialTheme(colorScheme = colors) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen() }
             }
         }
         LaunchedEffect(Unit) { Updater.watch() }
@@ -182,7 +191,7 @@ fun Screen() {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(Paths.appName, fontSize = 22.sp, style = MaterialTheme.typography.titleLarge)
-            Updater.version?.let { Text(it, fontSize = 12.sp, color = Color.Gray) }
+            Updater.version?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)) }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
@@ -200,7 +209,7 @@ fun Screen() {
             }) { Text("붙여넣고 받기") }
             Button(onClick = ::submit) { Text("받기") }
         }
-        message?.let { Text(it, color = Color(0xFFC62828), fontSize = 13.sp) }
+        message?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             FilterChip(selected = best, onClick = { best = !best; Settings.best = best },
@@ -232,10 +241,10 @@ fun Screen() {
                 logins++
             }
         }, label = { Text("쿠키 파일(cookies.txt) 불러오기") })
-        note?.let { Text(it, fontSize = 12.sp, color = Color(0xFF2F6BFF)) }
+        note?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary) }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("저장: ${saveDir.path}", fontSize = 12.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("저장: ${saveDir.path}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             TextButton(onClick = { chooseDir(saveDir)?.let { saveDir = it; Settings.saveDir = it } }) { Text("바꾸기") }
             TextButton(onClick = { open(saveDir.apply { mkdirs() }) }) { Text("폴더 열기") }
         }
@@ -245,7 +254,7 @@ fun Screen() {
                 TextButton(enabled = Work.items.none { it.running }, onClick = { Updater.restart() }) { Text("다시 시작해서 업데이트") }
             }
         }
-        engine?.let { Text(it, fontSize = 12.sp, color = Color(0xFF2F6BFF)) }
+        engine?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary) }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
             items(Work.items, key = { it.hashCode() }) { ItemCard(it) }
@@ -258,15 +267,15 @@ fun ItemCard(item: Item) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(item.title ?: item.url, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-            if (item.title != null) Text(item.url, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = Color.Gray)
+            if (item.title != null) Text(item.url, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
             when {
                 item.running -> {
                     Text(item.state + (item.progress?.let { " ${(it * 100).toInt()}%" } ?: ""), fontSize = 12.sp)
                     item.progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
                         ?: LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                item.error != null -> Text(item.error!!, fontSize = 12.sp, color = Color(0xFFC62828))
-                else -> Text("${item.state} (${item.files.size}개)", fontSize = 12.sp, color = Color(0xFF2E7D32))
+                item.error != null -> Text(item.error!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                else -> Text("${item.state} (${item.files.size}개)", fontSize = 12.sp, color = Color(0xFF4CAF50))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (item.running) TextButton(onClick = { item.job?.cancel() }) { Text("취소") }

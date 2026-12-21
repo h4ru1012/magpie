@@ -88,7 +88,7 @@ object Engine {
                 val why = gallery(url, ok, cookies, work, listener, login?.label)
                 if (!ok && work.listFiles().isNullOrEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
             } else if (!ok) throw DownloadException(Ytdlp.explain(output, url, login?.label))
-            val made = work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }.sortedBy { it.name }
+            val made = dedup(work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }).sortedBy { it.name }
             if (made.isEmpty()) throw DownloadException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
             val dir = Settings.saveDir.apply { mkdirs() }
@@ -149,10 +149,30 @@ object Engine {
         p.destroyForcibly()
     }
 
+    private fun dedup(files: List<File>): List<File> {
+        val seen = mutableMapOf<Long, MutableList<File>>()
+        for (f in files) seen.getOrPut(f.length()) { mutableListOf() }.add(f)
+        val keep = mutableSetOf<File>()
+        for ((_, group) in seen) {
+            if (group.size == 1) { keep += group[0]; continue }
+            val unique = mutableListOf<ByteArray>()
+            for (f in group) {
+                val head = f.inputStream().use { it.readNBytes(8192) }
+                if (unique.none { it.contentEquals(head) }) { keep += f; unique += head } else f.delete()
+            }
+        }
+        return files.filter { it in keep }
+    }
+
     private fun unique(dir: File, name: String): File {
         var f = File(dir, name)
         var i = 2
-        while (f.exists()) f = File(dir, "${name.substringBeforeLast('.')} ($i).${name.substringAfterLast('.')}").also { i++ }
+        val dot = name.lastIndexOf('.')
+        while (f.exists()) {
+            val numbered = if (dot > 0) "${name.substring(0, dot)} ($i)${name.substring(dot)}" else "$name ($i)"
+            f = File(dir, numbered)
+            i++
+        }
         return f
     }
 }

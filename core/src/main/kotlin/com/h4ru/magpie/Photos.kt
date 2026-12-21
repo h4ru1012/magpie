@@ -68,6 +68,7 @@ object Photos {
             goOn()
             try { return@mapIndexed one(url, dir, "${name}_photo${i + 1}", goOn) } catch (e: IOException) {
                 if (++tries == 3) throw IOException("사진을 받지 못했습니다 (${e.message})", e)
+                Thread.sleep(tries * 500L)
             }
         }
         @Suppress("UNREACHABLE_CODE") error("")

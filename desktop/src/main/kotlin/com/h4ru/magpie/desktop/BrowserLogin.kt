@@ -179,7 +179,7 @@ object BrowserLogin {
         file.parentFile.mkdirs()
         val tmp = File(file.path + ".tmp")
         tmp.writeText(text)
-        tmp.setReadable(false, false); tmp.setReadable(true, true)
+        if (!Paths.windows) { tmp.setReadable(false, false); tmp.setReadable(true, true) }
         if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
     }
 

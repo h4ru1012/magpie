@@ -88,7 +88,7 @@ class SiteEngine(context: Context) {
                 if (!ok && work.listFiles().isNullOrEmpty()) throw ExtractException(Gallery.explain(said, site) ?: Ytdlp.explain(error.orEmpty(), url))
             } else if (!ok) throw ExtractException(Ytdlp.explain(error.orEmpty(), url))
 
-            val files = work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }.sortedBy { it.name }
+            val files = dedup(work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }).sortedBy { it.name }
                 .mapNotNull { f -> mime(f)?.let { LocalFile(f, it) } }
             if (files.isEmpty()) throw ExtractException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
@@ -146,6 +146,21 @@ class SiteEngine(context: Context) {
         val header = CookieManager.getInstance().getCookie(site?.let { "https://www.${it.domain}" } ?: "https://$host") ?: return null
         file.writeText(Links.cookieFile(site?.domain ?: Links.domain(host), header, System.currentTimeMillis() / 1000 + 86_400))
         return file
+    }
+
+    private fun dedup(files: List<File>): List<File> {
+        val seen = mutableMapOf<Long, MutableList<File>>()
+        for (f in files) seen.getOrPut(f.length()) { mutableListOf() }.add(f)
+        val keep = mutableSetOf<File>()
+        for ((_, group) in seen) {
+            if (group.size == 1) { keep += group[0]; continue }
+            val unique = mutableListOf<ByteArray>()
+            for (f in group) {
+                val head = f.inputStream().use { it.readNBytes(8192) }
+                if (unique.none { it.contentEquals(head) }) { keep += f; unique += head } else f.delete()
+            }
+        }
+        return files.filter { it in keep }
     }
 
     private fun mime(f: File): String? = when (val ext = f.extension.lowercase()) {
