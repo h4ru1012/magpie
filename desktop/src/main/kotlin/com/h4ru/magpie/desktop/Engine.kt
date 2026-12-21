@@ -20,6 +20,14 @@ object Engine {
 
     suspend fun download(url: String, listener: Listener): List<File> {
         Tools.ensure { text, p -> if (text.isNotEmpty()) { listener.state(text); listener.progress(p) } }
+        // X locks accounts it finds suspicious, so the account is used only for what needs it.
+        if (Login.forUrl(url) == Login.X && (Login.X.loggedIn || Settings.firefox)) {
+            try { return attempt(url, listener, useLogin = false) } catch (_: DownloadException) {}
+        }
+        return attempt(url, listener, useLogin = true)
+    }
+
+    private suspend fun attempt(url: String, listener: Listener, useLogin: Boolean): List<File> {
         listener.state("영상 찾는 중")
         listener.progress(null)
         val id = UUID.randomUUID().toString()
@@ -28,14 +36,14 @@ object Engine {
         val jar = File(Paths.work, "$id.cookies")
         try {
             val login = Login.forUrl(url)
-            val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { it.isFile }?.copyTo(jar)
+            val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { useLogin && it.isFile }?.copyTo(jar)
             val cmd = buildList {
                 add(Tools.ytdlp.path)
                 addAll(Ytdlp.options(if (Settings.best) null else 1080, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path))
                 Tools.ffmpeg?.let { add("--ffmpeg-location"); add(it.path) }
                 if (Tools.quickjs.isFile) { add("--js-runtimes"); add("quickjs:${Tools.quickjs.path}") }
                 if (cookies != null) { add("--cookies"); add(cookies.path) }
-                else if (Settings.firefox) { add("--cookies-from-browser"); add("firefox") }
+                else if (useLogin && Settings.firefox) { add("--cookies-from-browser"); add("firefox") }
                 add("--encoding"); add("utf-8")
                 add("--")
                 add(url)

@@ -57,6 +57,10 @@ object Ytdlp {
         fun has(vararg words: String) = words.any { error.contains(it, true) }
         return when {
             has("Unsupported URL") -> "지원하지 않는 링크입니다"
+            // Before the login case: logging in again here does not help.
+            has("temporarily locked", "unlock your account") ->
+                "${site ?: "사이트"}에서 계정을 잠시 잠갔습니다. 평소 쓰는 브라우저로 로그인해 잠금을 푼 뒤 다시 시도해 주세요"
+            has("Could not authenticate you") -> "${site ?: "사이트"} 로그인이 만료됐습니다. 로그아웃한 뒤 다시 로그인해 주세요"
             has("NSFW", "authentication is required", "log in", "login", "sign in", "cookies", "account") ->
                 if (site != null) "$site 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
             has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
