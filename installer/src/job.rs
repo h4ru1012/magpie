@@ -37,17 +37,25 @@ fn beside(dir: &Path, suffix: &str) -> PathBuf {
     dir.with_file_name(n)
 }
 
-/// Virus scanners hold on to fresh files for a moment, so a rename may need a few tries.
-fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Virus scanners, and the app for a moment after it ends, hold on to files: try for a while.
+fn patiently(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     let mut last = Ok(());
     for _ in 0..24 {
-        last = fs::rename(from, to);
+        last = f();
         if last.is_ok() {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
     last
+}
+
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    patiently(|| fs::rename(from, to))
+}
+
+fn remove(dir: &Path) -> std::io::Result<()> {
+    patiently(|| if dir.exists() { fs::remove_dir_all(dir) } else { Ok(()) })
 }
 
 pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), Fail> {
@@ -87,7 +95,7 @@ pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), F
         let _ = fs::remove_dir_all(&new);
         return Err(e.into());
     }
-    let _ = fs::remove_dir_all(&old);
+    let _ = remove(&old);
 
     if o.integrate {
         let data = system::data_dir();
@@ -115,7 +123,7 @@ pub fn uninstall(dir: &Path, data: bool, close_app: bool, integrate: bool) -> Re
     let old = beside(dir, ".old");
     let _ = fs::remove_dir_all(&old);
     rename(dir, &old)?;
-    fs::remove_dir_all(&old)?;
+    remove(&old)?;
     if integrate {
         system::remove_shortcuts();
         system::unregister();
