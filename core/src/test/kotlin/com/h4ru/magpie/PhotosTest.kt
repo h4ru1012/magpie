@@ -59,6 +59,8 @@ class PhotosTest {
         assertNull(Links.site("hello world"))
         assertEquals("redgifs.com", Links.domain("www.redgifs.com"))
         assertEquals("naver.com", Links.domain("tv.naver.com"))
+        assertEquals("cda.pl", Links.domain("www.cda.pl"))
+        assertEquals("nhl.ru", Links.domain("m.nhl.ru"))
         assertEquals("site.co.kr", Links.domain("www.site.co.kr"))
     }
 }

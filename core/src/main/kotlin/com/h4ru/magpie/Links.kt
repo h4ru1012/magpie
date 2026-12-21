@@ -28,10 +28,12 @@ object Links {
     fun host(url: String): String? =
         try { URI(url.substringBefore('#').substringBefore('?')).host?.lowercase() } catch (_: Exception) { null }
 
+    private val SECOND = setOf("co", "com", "net", "org", "ac", "go", "or", "ne", "re", "gov", "edu", "gob")
+
     /** The part of a host a login belongs to: www.example.com and example.com are one, a.co.kr is not co.kr. */
     fun domain(host: String): String {
-        val p = host.lowercase().split('.')
-        val keep = if (p.size > 2 && p.last().length == 2 && p[p.size - 2].length <= 3) 3 else 2
+        val p = host.lowercase().removePrefix("www.").split('.')
+        val keep = if (p.size > 2 && p.last().length == 2 && p[p.size - 2] in SECOND) 3 else 2
         return p.takeLast(keep).joinToString(".")
     }
 
