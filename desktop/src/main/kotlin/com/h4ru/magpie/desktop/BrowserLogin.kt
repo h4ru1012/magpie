@@ -42,7 +42,40 @@ object BrowserLogin {
             val names = listOf("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable", "brave-browser")
             System.getenv("PATH").orEmpty().split(File.pathSeparatorChar).flatMap { d -> names.map { File(d, it) } }
         }
-        return candidates.firstOrNull { it.isFile && it.canExecute() }
+        val found = candidates.filter { it.isFile && it.canExecute() }
+        // The browser the user normally uses, when it is one of these.
+        val usual = usual() ?: return found.firstOrNull()
+        return found.firstOrNull { usual in it.path.lowercase() } ?: found.firstOrNull()
+    }
+
+    /** A word from the path of the default browser: edge, chrome, brave or chromium. */
+    private fun usual(): String? = runCatching {
+        val ask = if (Paths.windows) listOf("reg", "query", """HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice""", "/v", "ProgId")
+        else listOf("xdg-settings", "get", "default-web-browser")
+        val p = ProcessBuilder(ask).redirectErrorStream(true).start()
+        val text = p.inputStream.bufferedReader().readText().lowercase()
+        when {
+            "brave" in text -> "brave"
+            "msedge" in text || "microsoft-edge" in text -> "edge"
+            "chromium" in text -> "chromium"
+            "chrome" in text -> "chrome"
+            else -> null
+        }
+    }.getOrNull()
+
+    /**
+     * Takes logins out of a cookies.txt the user exported from a browser, for sites that turn
+     * the login window away. Only sites this app knows are kept. Returns those found.
+     */
+    fun import(file: File): List<Login> {
+        val rows = file.readLines().map { it.removePrefix("#HttpOnly_") }
+            .filter { !it.startsWith("#") && it.count { c -> c == '\t' } == 6 }
+        return Login.all.filter { login ->
+            val mine = rows.filter { matches(it.substringBefore('\t'), login.domain) }
+            val ok = mine.any { r -> r.split('\t').let { it[5] == login.cookie && it[6].isNotBlank() } }
+            if (ok) save(Paths.cookieFile(login.domain), "# Netscape HTTP Cookie File\n" + mine.joinToString("\n", postfix = "\n"))
+            ok
+        }
     }
 
     sealed interface Result {
@@ -131,6 +164,10 @@ object BrowserLogin {
                 append("$host\t${if (host.startsWith(".")) "TRUE" else "FALSE"}\t${c.optString("path", "/")}\t${if (c.optBoolean("secure")) "TRUE" else "FALSE"}\t$expires\t${c.getString("name")}\t${c.getString("value")}\n")
             }
         }
+        save(file, text)
+    }
+
+    private fun save(file: File, text: String) {
         file.parentFile.mkdirs()
         val tmp = File(file.path + ".tmp")
         tmp.writeText(text)

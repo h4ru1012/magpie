@@ -216,6 +216,13 @@ fun Screen() {
 
         FilterChip(selected = firefox, onClick = { firefox = !firefox; Settings.firefox = firefox },
             label = { Text("Firefox 로그인 쓰기 (여기서 로그인 안 한 사이트)") })
+        FilterChip(selected = false, onClick = {
+            chooseCookies()?.let { f ->
+                val got = runCatching { BrowserLogin.import(f) }.getOrDefault(emptyList())
+                note = if (got.isEmpty()) "이 파일에는 로그인 정보가 없습니다" else got.joinToString { it.label } + " 로그인을 불러왔습니다. 내보낸 파일은 지워도 됩니다"
+                logins++
+            }
+        }, label = { Text("쿠키 파일(cookies.txt) 불러오기") })
         note?.let { Text(it, fontSize = 12.sp, color = Color(0xFF2F6BFF)) }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -275,6 +282,11 @@ private fun open(f: File) {
 
 private fun chooseDir(current: File): File? {
     val chooser = JFileChooser(current).apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "저장 폴더" }
+    return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+}
+
+private fun chooseCookies(): File? {
+    val chooser = JFileChooser(File(System.getProperty("user.home"), "Downloads")).apply { dialogTitle = "브라우저에서 내보낸 cookies.txt" }
     return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }
 
