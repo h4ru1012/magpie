@@ -13,3 +13,8 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("junit:junit:4.13.2")
 }
+
+// The license travels inside every build.
+tasks.processResources {
+    from(rootProject.file("LICENSE")) { into("licenses"); rename { "Magpie-GPL-3.0.txt" } }
+}
