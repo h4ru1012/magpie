@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
 
     private fun play(uri: Uri) {
         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        try { startActivity(view) } catch (_: Exception) { toast("영상을 열 앱이 없습니다") }
+        try { startActivity(view) } catch (_: Exception) { toast("열 수 있는 앱이 없습니다") }
     }
 
     private fun toast(text: String) = Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show()
@@ -126,9 +126,20 @@ class MainActivity : ComponentActivity() {
                             })
                         }
                     }
+                    var site by remember { mutableStateOf("") }
+                    OutlinedTextField(
+                        site, { site = it }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("다른 사이트 로그인 (예: vimeo.com)") },
+                        trailingIcon = {
+                            TextButton({
+                                val host = Links.site(site)
+                                if (host == null) toast("사이트 주소를 확인해 주세요") else startActivity(WebActivity.any(this@MainActivity, host))
+                            }, enabled = site.isNotBlank()) { Text("열기") }
+                        },
+                    )
                     OutlinedTextField(
                         url, { url = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("영상 링크 (X, YouTube, Reddit …)") },
+                        label = { Text("사진·영상 링크 (X, YouTube, Instagram …)") },
                         trailingIcon = {
                             TextButton({
                                 val clip = getSystemService(ClipboardManager::class.java).primaryClip
@@ -162,8 +173,8 @@ class MainActivity : ComponentActivity() {
             Row {
                 if (item.failed) TextButton({ work.add(item.url) }) { Text("다시 시도") }
                 else if (item.busy) TextButton({ item.job?.cancel() }) { Text("취소") }
-                else item.files.forEachIndexed { i, uri ->
-                    TextButton({ play(uri) }) { Text(if (item.files.size == 1) "재생" else "재생 ${i + 1}") }
+                else item.files.take(6).forEachIndexed { i, uri ->
+                    TextButton({ play(uri) }) { Text(if (item.files.size == 1) "열기" else "열기 ${i + 1}") }
                 }
             }
         }

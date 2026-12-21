@@ -9,6 +9,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -22,6 +23,7 @@ data class LocalFile(val file: File, val mime: String)
 class SiteEngine(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("engine", Context.MODE_PRIVATE)
+    private val gallery = GalleryRunner(app)
     private val setup = Mutex()
     private var ready = false
 
@@ -34,7 +36,7 @@ class SiteEngine(context: Context) {
     /** Downloads into a private folder, hands the files to [store], then removes the folder. */
     suspend fun download(url: String, maxHeight: Int?, listener: Listener, store: suspend (List<LocalFile>) -> Unit) {
         prepare(listener)
-        listener.state("영상 찾는 중")
+        listener.state("사진·영상 찾는 중")
         val id = UUID.randomUUID().toString()
         val work = File(app.cacheDir, "work/$id")
         work.mkdirs()
@@ -46,20 +48,49 @@ class SiteEngine(context: Context) {
             }
             writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
 
+            if (Photos.inPages(url)) request.addOption("--dump-pages")
+
+            val pages = Pages()
+            var error: String? = null
             try {
                 runInterruptible(Dispatchers.IO) {
-                    YoutubeDL.getInstance().execute(request, id) { percent, _, line -> report(line, percent, listener) }
+                    YoutubeDL.getInstance().execute(request, id) { percent, _, line -> if (!pages.take(line)) report(line, percent, listener) }
                 }
             } catch (e: YoutubeDLException) {
                 Log.w("Magpie", "yt-dlp ${version()}: ${e.message}")
-                throw ExtractException(Ytdlp.explain(e.message.orEmpty(), url))
+                error = e.message.orEmpty()
             } catch (e: YoutubeDL.CanceledException) {
                 throw ExtractException("받기를 취소했습니다")
             }
+            listener.progress(null)
 
-            val files = work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 }.sortedBy { it.name }
+            val photos = Photos.find(pages.all, url)
+            val ok = error == null || photos.isNotEmpty() && Ytdlp.noVideo(error)
+            if (photos.isNotEmpty() && ok) {
+                val name = "Reddit_" + (Regex("comments/(\\w+)").find(url)?.groupValues?.get(1) ?: id.take(8))
+                try {
+                    runInterruptible(Dispatchers.IO) {
+                        Photos.fetch(photos, work, name, { if (Thread.interrupted()) throw InterruptedException() }) {
+                            listener.state(if (photos.size == 1) "사진 받는 중" else "사진 받는 중 $it/${photos.size}")
+                        }
+                    }
+                } catch (e: IOException) { throw ExtractException(e.message ?: "사진을 받지 못했습니다") }
+            }
+            val site = Site.of(url)?.label
+            // Other sites' photos: beside a video, or because there was nothing yt-dlp could take.
+            if (photos.isEmpty() && (if (ok) Gallery.mixed(url) else Gallery.after(error.orEmpty(), url))) {
+                listener.state("사진 찾는 중")
+                var count = 0
+                val said = gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path) + url) {
+                    if (it.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
+                }
+                if (count == 0) Log.w("Magpie", "gallery-dl: ${said.takeLast(1500)}")
+                if (!ok && work.listFiles().isNullOrEmpty()) throw ExtractException(Gallery.explain(said, site) ?: Ytdlp.explain(error.orEmpty(), url))
+            } else if (!ok) throw ExtractException(Ytdlp.explain(error.orEmpty(), url))
+
+            val files = work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }.sortedBy { it.name }
                 .mapNotNull { f -> mime(f)?.let { LocalFile(f, it) } }
-            if (files.isEmpty()) throw ExtractException("받을 영상이 없습니다 (생방송은 받을 수 없습니다)")
+            if (files.isEmpty()) throw ExtractException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
             listener.progress(null)
             store(files)
@@ -109,9 +140,11 @@ class SiteEngine(context: Context) {
     }
 
     private fun writeCookies(url: String, file: File): File? {
-        val site = Site.of(url) ?: return null
-        val header = CookieManager.getInstance().getCookie("https://www.${site.domain}") ?: return null
-        file.writeText(Links.cookieFile(site.domain, header, System.currentTimeMillis() / 1000 + 86_400))
+        // Any site opened in the app's login window may have left cookies.
+        val host = Links.host(url) ?: return null
+        val site = Site.of(url)
+        val header = CookieManager.getInstance().getCookie(site?.let { "https://www.${it.domain}" } ?: "https://$host") ?: return null
+        file.writeText(Links.cookieFile(site?.domain ?: Links.domain(host), header, System.currentTimeMillis() / 1000 + 86_400))
         return file
     }
 
@@ -119,7 +152,7 @@ class SiteEngine(context: Context) {
         "mkv" -> "video/x-matroska"
         "opus" -> "audio/ogg"
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-    }?.takeIf { it.startsWith("video/") || it.startsWith("audio/") }
+    }?.takeIf { it.startsWith("video/") || it.startsWith("audio/") || it.startsWith("image/") }
 
     companion object {
         private const val CHECKED = "checked"

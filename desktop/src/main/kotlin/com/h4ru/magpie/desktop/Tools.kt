@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.json.JSONObject
 import org.tukaani.xz.XZInputStream
 
 /**
@@ -93,6 +94,42 @@ object Tools {
             }
             status("", null)
         }
+    }
+
+    val gallerydl = File(Paths.tools, "gallery-dl$exe")
+
+    /** gallery-dl, for photo posts. Fetched when first needed. False where there is no build of it (Linux on ARM). */
+    suspend fun ensureGallery(status: (String, Float?) -> Unit): Boolean = lock.withLock {
+        withContext(Dispatchers.IO) {
+            if (Paths.arm) return@withContext false
+            val fresh = System.currentTimeMillis() - Settings.galleryChecked < 7 * DAY_MS
+            if (gallerydl.isFile && fresh) return@withContext true
+            try {
+                val latest = JSONObject(text("https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/latest")).getString("tag_name")
+                if (!gallerydl.isFile || Settings.galleryVersion != latest) {
+                    val base = "https://codeberg.org/mikf/gallery-dl/releases/download/$latest"
+                    val name = if (Paths.windows) "gallery-dl.exe" else "gallery-dl.bin"
+                    val sum = text("$base/SHA256SUMS").lines().first { it.trim().endsWith(" $name") }.trim().substringBefore(' ')
+                    fetch("$base/$name", "사진 받기 도구(gallery-dl) 받는 중", status) {
+                        val bytes = it.readBytes()
+                        val got = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { b -> "%02x".format(b) }
+                        check(got == sum) { "gallery-dl 파일이 원본과 다릅니다" }
+                        install(bytes, gallerydl)
+                    }
+                    Settings.galleryVersion = latest
+                }
+                Settings.galleryChecked = System.currentTimeMillis()
+            } catch (e: Exception) {
+                System.err.println("gallery-dl: ${e.message}")
+            }
+            gallerydl.isFile
+        }
+    }
+
+    private fun text(url: String): String {
+        val r = http.send(HttpRequest.newBuilder(URI(url)).build(), HttpResponse.BodyHandlers.ofString())
+        check(r.statusCode() == 200) { "HTTP ${r.statusCode()}" }
+        return r.body()
     }
 
     fun version(): String? = runCatching {

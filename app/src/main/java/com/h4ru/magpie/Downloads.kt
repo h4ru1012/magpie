@@ -16,7 +16,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
- * Saves into Movies/Magpie. Android's DownloadManager is not used: X's video host sends
+ * Saves into Movies/Magpie, photos into Pictures/Magpie. Android's DownloadManager is not used: X's video host sends
  * no ETag, and without one DownloadManager gives up (error 1008) at the first interruption.
  */
 class Downloads(context: Context) {
@@ -28,21 +28,28 @@ class Downloads(context: Context) {
     suspend fun save(name: String, video: Video, onProgress: (Float) -> Unit): Uri =
         store(name, "video/mp4") { fetch(video.url, it, onProgress) }
 
+    suspend fun savePhoto(name: String, url: String): Uri {
+        val type = url.substringAfter("format=", "jpg").substringBefore('&')
+        return store(name.removeSuffix(".mp4") + ".$type", if (type == "jpg") "image/jpeg" else "image/$type") { fetch(url, it) {} }
+    }
+
     suspend fun save(local: LocalFile): Uri =
         store(local.file.name, local.mime) { out -> local.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
 
     private suspend fun store(name: String, mime: String, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
-        val audio = mime.startsWith("audio/")
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        val (folder, collection) = when (mime.substringBefore('/')) {
+            "audio" -> Environment.DIRECTORY_MUSIC to MediaStore.Audio.Media.getContentUri(volume)
+            "image" -> Environment.DIRECTORY_PICTURES to MediaStore.Images.Media.getContentUri(volume)
+            else -> Environment.DIRECTORY_MOVIES to MediaStore.Video.Media.getContentUri(volume)
+        }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, (if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES) + "/Magpie")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/Magpie")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
-        val uri = resolver.insert(
-            if (audio) MediaStore.Audio.Media.getContentUri(volume) else MediaStore.Video.Media.getContentUri(volume), values,
-        ) ?: throw IOException("저장 공간에 파일을 만들 수 없습니다")
+        val uri = resolver.insert(collection, values) ?: throw IOException("저장 공간에 파일을 만들 수 없습니다")
         var saved = false
         try {
             resolver.openFileDescriptor(uri, "rw")!!.use { fd -> FileOutputStream(fd.fileDescriptor).use { write(it) } }
@@ -70,7 +77,7 @@ class Downloads(context: Context) {
                     CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
                     if (done > 0) c.setRequestProperty("Range", "bytes=$done-")
                     val code = c.responseCode
-                    if (code in 400..499 && code != 408 && code != 429) throw ExtractException("영상 서버가 거절했습니다 ($code)")
+                    if (code in 400..499 && code != 408 && code != 429) throw ExtractException("서버가 거절했습니다 ($code)")
                     when (code) {
                         206 -> Unit
                         200 -> { done = 0; out.channel.truncate(0); total = c.contentLengthLong }

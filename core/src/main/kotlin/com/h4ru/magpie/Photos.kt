@@ -1,0 +1,118 @@
+package com.h4ru.magpie
+
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Photos of a post. yt-dlp only saves video, but for X and Reddit the answer it reads also
+ * lists the photos, so they come from there without asking the site a second time. For other
+ * sites there is [Gallery].
+ */
+object Photos {
+    private val REDDIT = Regex("""reddit\.com/|redd\.it/""", RegexOption.IGNORE_CASE)
+
+    /** Whether yt-dlp should show the pages it reads (`--dump-pages`), for [Pages]. */
+    fun inPages(url: String): Boolean = TweetParser.tweetId(url) != null || REDDIT.containsMatchIn(url)
+
+    fun find(pages: List<String>, url: String): List<String> {
+        val tweet = TweetParser.tweetId(url)
+        for (page in pages) {
+            val found = if (tweet != null) (TweetParser.parse(page, tweet) as? ParseResult.Found)?.photos else reddit(page)
+            if (!found.isNullOrEmpty()) return found
+        }
+        return emptyList()
+    }
+
+    /** Reads what `/comments/<id>/.json` answers: the post first, then its comments. */
+    fun reddit(body: String): List<String> {
+        val post = try {
+            JSONArray(body).getJSONObject(0).getJSONObject("data").getJSONArray("children").getJSONObject(0).getJSONObject("data")
+        } catch (_: Exception) { return emptyList() }
+        // A crosspost keeps its media in the post it came from.
+        val from = post.optJSONArray("crosspost_parent_list")?.optJSONObject(0)
+        return photosOf(post).ifEmpty { from?.let(::photosOf).orEmpty() }
+    }
+
+    private fun photosOf(post: JSONObject): List<String> {
+        val meta = post.optJSONObject("media_metadata")
+        val order = post.optJSONObject("gallery_data")?.optJSONArray("items")
+            ?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("media_id") } }
+        // Without a gallery these are pictures placed inside the text.
+        val gallery = if (meta == null) emptyList() else (order ?: meta.keys().asSequence().toList()).mapNotNull { id ->
+            meta.optJSONObject(id)?.let { m ->
+                val source = m.optJSONObject("s")
+                when (m.optString("e")) {
+                    "Image" -> "https://i.redd.it/$id.${extension(m.optString("m"))}"
+                    "AnimatedImage" -> (source?.optString("gif")?.ifEmpty { null } ?: source?.optString("mp4"))?.replace("&amp;", "&")
+                    else -> null // videos are yt-dlp's
+                }?.takeIf { it.startsWith("https://") }
+            }
+        }
+        if (gallery.isNotEmpty()) return gallery
+        val link = post.optString("url_overridden_by_dest").ifEmpty { post.optString("url") }.replace("&amp;", "&")
+        return if (Regex("""https://[^?]+\.(jpe?g|png|webp|gif)(\?.*)?""", RegexOption.IGNORE_CASE).matches(link)) listOf(link) else emptyList()
+    }
+
+    private fun extension(mime: String) = when (mime.substringAfter('/')) { "jpeg", "jpg", "" -> "jpg"; else -> mime.substringAfter('/') }
+
+    /** Saves [urls] into [dir] as `<name>_photo1.jpg` and so on. [goOn] is asked often and may throw to stop. */
+    fun fetch(urls: List<String>, dir: File, name: String, goOn: () -> Unit, progress: (Int) -> Unit): List<File> = urls.mapIndexed { i, url ->
+        progress(i + 1)
+        var tries = 0
+        while (true) {
+            goOn()
+            try { return@mapIndexed one(url, dir, "${name}_photo${i + 1}", goOn) } catch (e: IOException) {
+                if (++tries == 3) throw IOException("사진을 받지 못했습니다 (${e.message})", e)
+            }
+        }
+        @Suppress("UNREACHABLE_CODE") error("")
+    }
+
+    private fun one(url: String, dir: File, name: String, goOn: () -> Unit): File {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15_000
+            c.readTimeout = 20_000
+            c.setRequestProperty("User-Agent", "Mozilla/5.0")
+            c.setRequestProperty("Accept", "image/*,*/*") // else Reddit answers with a web page around it
+            if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
+            val type = c.contentType.orEmpty().substringBefore(';').trim()
+            if (!type.startsWith("image/") && !type.startsWith("video/")) throw IOException("사진이 아닌 응답")
+            val out = File(dir, "$name.${extension(type)}")
+            var done = 0L
+            c.inputStream.use { input ->
+                out.outputStream().use { o ->
+                    val buf = ByteArray(1 shl 16)
+                    while (true) { goOn(); val n = input.read(buf); if (n < 0) break; o.write(buf, 0, n); done += n }
+                }
+            }
+            if (c.contentLengthLong > 0 && done != c.contentLengthLong) throw IOException("연결이 끊겼습니다")
+            return out
+        } finally {
+            c.disconnect()
+        }
+    }
+}
+
+/** Collects the pages out of yt-dlp's `--dump-pages` output: a "Dumping request" line, then one line of base64. */
+class Pages {
+    val all = mutableListOf<String>()
+    private var next = false
+
+    /** True when [line] was part of a dump and not a message. */
+    @Synchronized fun take(line: String): Boolean {
+        if (next) {
+            next = false
+            val text = runCatching { String(Base64.getDecoder().decode(line.trim())) }.getOrNull() ?: return false
+            if (text.startsWith("{") || text.startsWith("[")) all += text
+            return true
+        }
+        next = "Dumping request to " in line
+        return next
+    }
+}

@@ -51,7 +51,11 @@ class WebActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView, url: String) = check(url)
 
             private fun check(url: String) {
-                host.text = url.toUri().host.orEmpty() + if (login) "  ·  아이디·비밀번호로 로그인 (Google 버튼은 안 됨)" else ""
+                host.text = url.toUri().host.orEmpty() + when {
+                    login -> "  ·  아이디·비밀번호로 로그인 (Google 버튼은 안 됨)"
+                    intent.getBooleanExtra(EXTRA_ANY, false) -> "  ·  로그인한 뒤 ← 뒤로 나가세요 (Google 버튼은 안 됨)"
+                    else -> ""
+                }
                 if (login && !finishing && Session.has(cookieUrl!!, cookieName!!)) {
                     finishing = true
                     Session.save()
@@ -94,6 +98,7 @@ class WebActivity : ComponentActivity() {
         private const val EXTRA_URL = "url"
         private const val EXTRA_COOKIE_URL = "cookieUrl"
         private const val EXTRA_COOKIE = "cookie"
+        private const val EXTRA_ANY = "any"
 
         private fun login(context: Context, page: String, cookieUrl: String, cookie: String) =
             Intent(context, WebActivity::class.java)
@@ -101,6 +106,7 @@ class WebActivity : ComponentActivity() {
 
         fun login(context: Context) = login(context, Session.LOGIN, Session.HOME, "auth_token")
         fun login(context: Context, site: Site) = login(context, site.login, "https://www.${site.domain}", site.cookie)
+        fun any(context: Context, host: String) = Intent(context, WebActivity::class.java).putExtra(EXTRA_URL, "https://$host/").putExtra(EXTRA_ANY, true)
         fun sensitive(context: Context) = Intent(context, WebActivity::class.java).putExtra(EXTRA_URL, Session.SENSITIVE)
     }
 }

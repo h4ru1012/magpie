@@ -104,10 +104,18 @@ object BrowserLogin {
             for (i in 1..60) { cdp = open(port); if (cdp != null) break; delay(250) }
             val browser = cdp ?: return@withContext Result.Failed("브라우저를 열지 못했습니다").also { log("no DevTools, process alive: ${window.isAlive}") }
             var seen = emptySet<String>()
+            var last = emptyList<JSONObject>()
             // Ends when the browser stops answering, which is when its window was closed. The
             // process started above says nothing: a browser may hand over to another one.
             while (true) {
-                val mine = siteCookies(browser, login) ?: return@withContext Result.Closed.also { log("window closed") }
+                val mine = siteCookies(browser, login)
+                if (mine == null) {
+                    log("window closed")
+                    if (login.cookie.isNotEmpty() || last.isEmpty()) return@withContext Result.Closed
+                    write(Paths.cookieFile(login.domain), last)
+                    return@withContext Result.Done
+                }
+                last = mine
                 val names = mine.map { it.optString("name") }.toSet()
                 if (names != seen) { seen = names; log("cookies: ${names.sorted().joinToString(" ")}") } // names only, never values
                 if (mine.any { it.optString("name") == login.cookie && it.optString("value").isNotEmpty() }) {

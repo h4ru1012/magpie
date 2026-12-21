@@ -51,11 +51,15 @@ object Ytdlp {
         else -> PERCENT.find(line)?.groupValues?.get(1)?.toFloatOrNull()?.let { Line.Progress((it / 100f).coerceIn(0f, 1f)) }
     }
 
+    /** The post was read but has nothing for yt-dlp, which only knows video. */
+    fun noVideo(output: String) = listOf("No video", "no media", "No media").any { output.contains(it) }
+
     /** yt-dlp's English error, said plainly in Korean. */
     fun explain(output: String, url: String, site: String? = Site.of(url)?.label): String {
         val error = output.lineSequence().lastOrNull { it.startsWith("ERROR:") }?.removePrefix("ERROR:")?.trim().orEmpty()
         fun has(vararg words: String) = words.any { error.contains(it, true) }
         return when {
+            has("HTTP Error 451") -> "이 나라에서는 제공하지 않는다고 사이트가 거절했습니다"
             has("Unsupported URL") -> "지원하지 않는 링크입니다"
             // Before the login case: logging in again here does not help.
             has("temporarily locked", "unlock your account") ->
@@ -64,8 +68,8 @@ object Ytdlp {
             has("NSFW", "authentication is required", "log in", "login", "sign in", "cookies", "account") ->
                 if (site != null) "$site 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
             has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
-            has("No video", "no media") -> "이 링크에는 영상이 없습니다"
-            has("private") -> "비공개 영상입니다"
+            noVideo(error) -> "이 링크에는 받을 사진이나 영상이 없습니다"
+            has("private") -> "비공개입니다"
             has("unavailable", "removed", "deleted") -> "삭제됐거나 볼 수 없는 영상입니다"
             has("Unable to download", "timed out", "resolve", "Connection") -> "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
             error.isNotEmpty() -> "받지 못했습니다: ${error.take(160)}"

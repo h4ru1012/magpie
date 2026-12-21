@@ -21,7 +21,7 @@ class KeepAliveService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("영상을 받는 중")
+            .setContentTitle("사진·영상을 받는 중")
             .setContentIntent(open)
             .setOngoing(true)
             .build()

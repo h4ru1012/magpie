@@ -28,6 +28,20 @@ object Links {
     fun host(url: String): String? =
         try { URI(url.substringBefore('#').substringBefore('?')).host?.lowercase() } catch (_: Exception) { null }
 
+    /** The part of a host a login belongs to: www.example.com and example.com are one, a.co.kr is not co.kr. */
+    fun domain(host: String): String {
+        val p = host.lowercase().split('.')
+        val keep = if (p.size > 2 && p.last().length == 2 && p[p.size - 2].length <= 3) 3 else 2
+        return p.takeLast(keep).joinToString(".")
+    }
+
+    /** "example.com", "www.example.com/a" or a full link, as typed: the site's address. */
+    fun site(text: String): String? {
+        val t = text.trim()
+        val url = if ("://" in t) t else "https://$t"
+        return host(url)?.takeIf { Regex("""[a-z0-9-]+(\.[a-z0-9-]+)+""").matches(it) }
+    }
+
     /** Netscape cookie file, the format yt-dlp reads. Values come from this app's WebView only. */
     fun cookieFile(domain: String, header: String, expires: Long): String = buildString {
         append("# Netscape HTTP Cookie File\n")

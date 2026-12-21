@@ -12,8 +12,8 @@ data class Video(
 )
 
 sealed interface ParseResult {
-    data class Found(val author: String?, val text: String?, val videos: List<Video>) : ParseResult
-    /** The tweet is in the response but carries no video. */
+    data class Found(val author: String?, val text: String?, val videos: List<Video>, val photos: List<String> = emptyList()) : ParseResult
+    /** The tweet is in the response but carries neither video nor photo. */
     data object NoVideo : ParseResult
     /** X answered with a placeholder instead of the tweet (age gate, protected, deleted). */
     data class Blocked(val reason: String?) : ParseResult
@@ -39,12 +39,13 @@ object TweetParser {
 
         for (tweet in tweets) {
             val media = mutableListOf<JSONObject>()
-            walk(tweet) { if (it.optJSONObject("video_info")?.has("variants") == true) media += it }
-            // A quoted tweet sits inside this one. Use its video only if this tweet has none.
-            val own = media.filter { "/status/$tweetId/" in it.optString("expanded_url") }
-            val videos = own.ifEmpty { media }.mapNotNull(::toVideo).distinctBy { it.mediaId }
-            if (videos.isNotEmpty()) {
-                return ParseResult.Found(firstString(tweet, "screen_name"), firstString(tweet, "full_text"), videos)
+            walk(tweet) { if (it.optJSONObject("video_info")?.has("variants") == true || isPhoto(it)) media += it }
+            // A quoted tweet sits inside this one. Use its media only if this tweet has none.
+            val used = media.filter { "/status/$tweetId/" in it.optString("expanded_url") }.ifEmpty { media }
+            val videos = used.filter { !isPhoto(it) }.mapNotNull(::toVideo).distinctBy { it.mediaId }
+            val photos = used.filter(::isPhoto).map { original(it.getString("media_url_https")) }.distinct()
+            if (videos.isNotEmpty() || photos.isNotEmpty()) {
+                return ParseResult.Found(firstString(tweet, "screen_name"), firstString(tweet, "full_text"), videos, photos)
             }
         }
 
@@ -67,6 +68,11 @@ object TweetParser {
         walk(root) { if (it.optString("entryId") == "tweet-$tweetId") out += it }
         return out
     }
+
+    private fun isPhoto(o: JSONObject) = o.optString("type") == "photo" && o.optString("media_url_https").startsWith("https://")
+
+    /** The size that was uploaded; without this X hands out a smaller one. */
+    private fun original(url: String) = url.substringBeforeLast('.') + "?format=" + url.substringAfterLast('.') + "&name=orig"
 
     private fun toVideo(media: JSONObject): Video? {
         val info = media.getJSONObject("video_info")

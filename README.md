@@ -1,8 +1,8 @@
 # 까치 (Magpie)
 
-X, 유튜브, 틱톡 등의 링크로 영상을 저장하는 앱입니다. 안드로이드, 윈도우, 리눅스에서 됩니다.
+X, 유튜브, 인스타그램 등의 링크로 사진과 영상을 저장하는 앱입니다. 영상은 yt-dlp가, 사진 글은 gallery-dl이 지원하는 사이트에서 됩니다. 안드로이드, 윈도우, 리눅스에서 됩니다.
 
-*Magpie saves videos from X, YouTube, TikTok and other sites on Android, Windows and Linux. The interface is Korean for now.*
+*Magpie saves videos and photos from X, YouTube, Instagram and other sites on Android, Windows and Linux. The interface is Korean for now.*
 
 ## 받기
 
@@ -16,7 +16,7 @@ X, 유튜브, 틱톡 등의 링크로 영상을 저장하는 앱입니다. 안�
 
 코드 서명 인증서가 없어 윈도우나 Play 프로텍트가 처음 보는 앱이라고 알릴 수 있습니다.
 
-데스크톱판은 처음 실행할 때 yt-dlp, ffmpeg, QuickJS를 각 프로젝트의 배포처에서 받습니다.
+데스크톱판은 처음 실행할 때 yt-dlp, ffmpeg, QuickJS를 각 프로젝트의 배포처에서 받습니다. gallery-dl은 처음 필요할 때 받습니다(안드로이드 포함, 해시 확인).
 
 ## 로그인
 
@@ -41,6 +41,6 @@ JDK 21, Android SDK, Rust가 필요합니다.
 
 [GPL-3.0](LICENSE). Copyright © 2026 h4ru
 
-쓰는 것: [yt-dlp](https://github.com/yt-dlp/yt-dlp), [youtubedl-android](https://github.com/JunkFood02/youtubedl-android) (GPL-3.0, 안드로이드판에 포함), [FFmpeg](https://ffmpeg.org), [QuickJS-ng](https://github.com/quickjs-ng/quickjs), [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform), [egui](https://github.com/emilk/egui). 각각의 라이선스를 따릅니다.
+쓰는 것: [yt-dlp](https://github.com/yt-dlp/yt-dlp), [youtubedl-android](https://github.com/JunkFood02/youtubedl-android) (GPL-3.0, 안드로이드판에 포함), [gallery-dl](https://codeberg.org/mikf/gallery-dl) (GPL-2.0, 별도 프로그램으로 실행), [FFmpeg](https://ffmpeg.org), [QuickJS-ng](https://github.com/quickjs-ng/quickjs), [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform), [egui](https://github.com/emilk/egui). 각각의 라이선스를 따릅니다.
 
 받을 권리가 있는 영상에만 쓰고, 각 사이트의 약관과 저작권을 지켜 주세요.

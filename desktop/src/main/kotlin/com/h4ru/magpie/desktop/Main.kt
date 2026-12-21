@@ -166,6 +166,7 @@ fun Screen() {
     var logins by remember { mutableIntStateOf(0) } // bumped to re-read login state
     var engine by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
+    var site by remember { mutableStateOf("") }
     var loggingIn by remember { mutableStateOf(false) }
     var firefox by remember { mutableStateOf(Settings.firefox) }
 
@@ -187,7 +188,7 @@ fun Screen() {
             OutlinedTextField(
                 value = link,
                 onValueChange = { link = it },
-                placeholder = { Text("X·유튜브·틱톡 등 영상 링크") },
+                placeholder = { Text("X·유튜브·인스타 등 사진·영상 링크") },
                 singleLine = true,
                 modifier = Modifier.weight(1f).onPreviewKeyEvent {
                     if (it.key == Key.Enter && it.type == KeyEventType.KeyDown) { submit(); true } else false
@@ -205,7 +206,7 @@ fun Screen() {
             FilterChip(selected = best, onClick = { best = !best; Settings.best = best },
                 label = { Text(if (best) "최고 화질 (4K까지)" else "1080p까지") })
             logins.let { _ ->
-                Login.all.forEach { l ->
+                (Login.all + Login.customs()).forEach { l ->
                     val on = l.loggedIn
                     FilterChip(selected = on, enabled = on || !loggingIn, onClick = {
                         if (on) { Paths.cookieFile(l.domain).delete(); logins++ } else { loggingIn = true; openLogin(l, { note = it }) { logins++; loggingIn = false } }
@@ -214,6 +215,14 @@ fun Screen() {
             }
         }
 
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(site, { site = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("다른 사이트 로그인 (예: vimeo.com)") })
+            TextButton(enabled = !loggingIn && site.isNotBlank(), onClick = {
+                val host = com.h4ru.magpie.Links.site(site)
+                if (host == null) note = "사이트 주소를 확인해 주세요"
+                else { loggingIn = true; openLogin(Login.forUrl("https://$host/") ?: Login.custom(host), { note = it }) { logins++; loggingIn = false; site = "" } }
+            }) { Text("로그인 창 열기") }
+        }
         FilterChip(selected = firefox, onClick = { firefox = !firefox; Settings.firefox = firefox },
             label = { Text("Firefox 로그인 쓰기 (여기서 로그인 안 한 사이트)") })
         FilterChip(selected = false, onClick = {
@@ -295,9 +304,10 @@ private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 /** Opens the site's login page in a browser window and keeps its cookies, see [BrowserLogin]. */
 private fun openLogin(login: Login, message: (String?) -> Unit, done: () -> Unit) {
     ui.launch {
-        message("${login.label} 로그인 창을 열었습니다. 로그인되면 저절로 닫힙니다")
+        val any = login.cookie.isEmpty()
+        message("${login.label} 로그인 창을 열었습니다. " + if (any) "로그인한 뒤 그 창을 닫아 주세요" else "로그인되면 저절로 닫힙니다")
         message(when (val r = BrowserLogin.login(login)) {
-            BrowserLogin.Result.Done -> "${login.label} 로그인했습니다"
+            BrowserLogin.Result.Done -> if (any) "${login.label} 로그인 정보를 저장했습니다" else "${login.label} 로그인했습니다"
             BrowserLogin.Result.Closed -> "${login.label} 로그인이 되지 않은 채 창이 닫혔습니다"
             is BrowserLogin.Result.Failed -> r.reason + if (Settings.firefox) "" else ". 아래 'Firefox 로그인 쓰기'를 켜면 Firefox 에 로그인된 상태를 씁니다"
         })

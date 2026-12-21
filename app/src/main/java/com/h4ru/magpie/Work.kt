@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 class Item(val url: String, val tweetId: String?) {
     var job: Job? = null
     var title by mutableStateOf(url)
-    var state by mutableStateOf("영상 찾는 중")
+    var state by mutableStateOf("사진·영상 찾는 중")
     var progress by mutableStateOf<Float?>(null)
     var busy by mutableStateOf(true)
     var failed by mutableStateOf(false)
@@ -62,7 +62,7 @@ class Work private constructor(private val app: Context) {
                 item.state = "저장됨 ${item.files.size}개"
                 item.progress = null
                 item.busy = false
-                toast("영상 ${item.files.size}개를 저장했습니다")
+                toast("${item.files.size}개를 저장했습니다")
             } catch (e: CancellationException) {
                 item.fail("받기를 취소했습니다")
                 throw e
@@ -80,12 +80,18 @@ class Work private constructor(private val app: Context) {
         val found = extractor.extract(tweetId)
         item.title = listOfNotNull(found.author?.let { "@$it" }, found.text?.replace('\n', ' ')).joinToString("  ")
             .ifEmpty { item.title }
-        val count = found.videos.size
+        val count = found.videos.size + found.photos.size
         found.videos.forEachIndexed { i, video ->
             item.state = if (count == 1) "받는 중" else "받는 중 ${i + 1}/$count"
             item.files += downloads.save(downloads.name(tweetId, found.author, i), video) {
                 item.progress = (i + it) / count
             }
+        }
+        found.photos.forEachIndexed { n, photo ->
+            val i = found.videos.size + n
+            item.state = if (count == 1) "받는 중" else "받는 중 ${i + 1}/$count"
+            item.files += downloads.savePhoto(downloads.name(tweetId, found.author, i), photo)
+            item.progress = (i + 1f) / count
         }
     }
 

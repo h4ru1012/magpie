@@ -78,7 +78,7 @@ class Extractor(private val app: Context) {
             return when (val r = withTimeout(TIMEOUT_MS) { done.await() }) {
                 is ParseResult.Found -> r
                 is ParseResult.Blocked -> throw ExtractException(explain(r.reason))
-                else -> throw ExtractException("이 트윗에는 영상이 없습니다")
+                else -> throw ExtractException("이 트윗에는 사진이나 영상이 없습니다")
             }
         } catch (_: TimeoutCancellationException) {
             throw ExtractException(
@@ -96,7 +96,7 @@ class Extractor(private val app: Context) {
         reason == null -> "X가 이 트윗을 보여 주지 않습니다"
         reason.contains("Nsfw", true) || reason.contains("age", true) || reason.contains("연령") || reason.contains("민감") ->
             if (Session.loggedIn()) "민감한 콘텐츠 표시가 꺼져 있습니다. 설정에서 켜 주세요"
-            else "로그인해야 받을 수 있는 영상입니다"
+            else "로그인해야 받을 수 있는 글입니다"
         reason.contains("Protected", true) -> "비공개 계정의 트윗입니다"
         reason.contains("Deleted", true) -> "삭제된 트윗입니다"
         else -> "X가 이 트윗을 보여 주지 않습니다 ($reason)"
