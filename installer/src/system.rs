@@ -144,19 +144,20 @@ pub fn make_shortcuts(dir: &Path, desktop: bool) -> Result<(), String> {
     if desktop {
         to.push(folder(&FOLDERID_Desktop));
     }
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        for d in to.into_iter().flatten() {
-            (|| -> windows::core::Result<()> {
-                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-                link.SetPath(&HSTRING::from(dir.join(EXE).as_path()))?;
-                link.SetWorkingDirectory(&HSTRING::from(dir))?;
-                link.cast::<IPersistFile>()?.Save(&HSTRING::from(d.join(format!("{}.lnk", app_name())).as_path()), true)
-            })()
-            .map_err(|e| e.to_string())?;
-        }
+    for d in to.into_iter().flatten() {
+        shortcut(dir, &d.join(format!("{}.lnk", app_name()))).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+fn shortcut(dir: &Path, lnk: &Path) -> windows::core::Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&HSTRING::from(dir.join(EXE).as_path()))?;
+        link.SetWorkingDirectory(&HSTRING::from(dir))?;
+        link.cast::<IPersistFile>()?.Save(&HSTRING::from(lnk), true)
+    }
 }
 
 pub fn remove_shortcuts() {
@@ -269,5 +270,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(data.join(r"tools\yt-dlp.exe")).unwrap(), "tool");
         assert_eq!(std::fs::read_to_string(data.join("settings.properties")).unwrap(), "saveDir=x");
         assert!(!data.with_file_name("Magpie.keep").exists());
+    }
+
+    /// Writes and removes the entry in the installed-apps list: not on a PC that has Magpie.
+    #[test]
+    #[ignore]
+    fn shortcut_and_app_list() {
+        assert!(installed().is_none());
+        let dir = std::env::temp_dir().join("magpie test 까치");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(EXE), "x").unwrap();
+        shortcut(&dir, &dir.join("까치.lnk")).unwrap();
+        register(&dir, "1.2.3", 5 << 20).unwrap();
+        assert_eq!(installed(), Some((dir.clone(), "1.2.3".into())));
+        unregister();
+        assert!(installed().is_none());
     }
 }
