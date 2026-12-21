@@ -22,4 +22,9 @@ class YtdlpTest {
         val text = Ytdlp.explain("ERROR: [twitter] 1: NSFW tweet requires authentication. Use --cookies", url, "X")
         assertTrue(text, text.startsWith("X 로그인이 필요합니다"))
     }
+
+    @Test fun aBlockedSiteIsNotATemporaryFailure() {
+        val text = Ytdlp.explain("ERROR: [generic] Unable to download webpage: ('Connection aborted.', ConnectionResetError(10054, 'x'))", "https://a.com/1")
+        assertTrue(text, text.startsWith("연결이 중간에 끊겼습니다"))
+    }
 }

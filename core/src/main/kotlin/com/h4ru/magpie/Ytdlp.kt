@@ -71,6 +71,9 @@ object Ytdlp {
             noVideo(error) -> "이 링크에는 받을 사진이나 영상이 없습니다"
             has("private") -> "비공개입니다"
             has("unavailable", "removed", "deleted") -> "삭제됐거나 볼 수 없는 영상입니다"
+            // Cut off in the middle of connecting: how blocked sites look, and waiting does not help.
+            has("reset by peer", "ConnectionReset", "10054", "Connection was reset", "UNEXPECTED_EOF") ->
+                "연결이 중간에 끊겼습니다. 이 인터넷 회선에서 접속이 차단된 사이트일 수 있습니다"
             has("Unable to download", "timed out", "resolve", "Connection") -> "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
             error.isNotEmpty() -> "받지 못했습니다: ${error.take(160)}"
             else -> "받지 못했습니다"
