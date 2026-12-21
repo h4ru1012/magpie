@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshLogins()
+        Updater.check(this)
     }
 
     private fun refreshLogins() {
@@ -100,7 +101,14 @@ class MainActivity : ComponentActivity() {
             Surface(Modifier.fillMaxSize()) {
                 var url by remember { mutableStateOf("") }
                 Column(Modifier.safeDrawingPadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
-                    Text("Magpie (테스트)", style = MaterialTheme.typography.titleLarge)
+                    Text(getString(R.string.app_name) + " " + Updater.version(this@MainActivity), style = MaterialTheme.typography.titleLarge)
+                    Updater.found?.let { r ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(Updater.state ?: ("새 버전 ${r.version}" + if (r.notes.isEmpty()) "" else ": ${r.notes}"), Modifier.weight(1f))
+                            val downloading = work.items.any { it.busy }
+                            TextButton({ Updater.install(this@MainActivity) }, enabled = !Updater.busy && !downloading) { Text("업데이트") }
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (loggedIn) "X 로그인됨" else "X 로그인 안 됨", Modifier.weight(1f))
                         if (loggedIn) {

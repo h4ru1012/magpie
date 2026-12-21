@@ -22,6 +22,7 @@ object Paths {
     val cookies = File(data, "cookies")
     val work = File(data, "work")
     val web = File(data, "web")
+    val updates = File(data, "updates")
 
     val defaultSaveDir: File by lazy { File(videos(), "Magpie") }
 

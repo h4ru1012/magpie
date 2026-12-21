@@ -71,7 +71,7 @@ fun main(args: Array<String>) {
     Paths.work.listFiles().orEmpty().filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }.forEach { it.deleteRecursively() }
     application {
         Window(
-            onCloseRequest = { Work.cancelAll(); exitApplication() },
+            onCloseRequest = { Work.cancelAll(); Updater.onExit(); exitApplication() },
             state = rememberWindowState(size = DpSize(560.dp, 760.dp)),
             title = Paths.appName,
             icon = remember { BitmapPainter(Item::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) },
@@ -80,7 +80,10 @@ fun main(args: Array<String>) {
                 Surface(Modifier.fillMaxSize(), color = Color.White) { Screen() }
             }
         }
+        LaunchedEffect(Unit) { Updater.watch() }
     }
+    // Do not wait for a download thread: the installer may be waiting for this process to end.
+    kotlin.system.exitProcess(0)
 }
 
 /** `Magpie --get <link>...`: downloads without a window and prints what happens. */
@@ -176,7 +179,10 @@ fun Screen() {
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(Paths.appName, fontSize = 22.sp, style = MaterialTheme.typography.titleLarge)
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(Paths.appName, fontSize = 22.sp, style = MaterialTheme.typography.titleLarge)
+            Updater.version?.let { Text(it, fontSize = 12.sp, color = Color.Gray) }
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = link,
@@ -216,6 +222,12 @@ fun Screen() {
             Text("저장: ${saveDir.path}", fontSize = 12.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             TextButton(onClick = { chooseDir(saveDir)?.let { saveDir = it; Settings.saveDir = it } }) { Text("바꾸기") }
             TextButton(onClick = { open(saveDir.apply { mkdirs() }) }) { Text("폴더 열기") }
+        }
+        Updater.ready?.let { r ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("새 버전 ${r.version} 준비됨" + if (r.notes.isEmpty()) "" else ": ${r.notes}", fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                TextButton(enabled = Work.items.none { it.running }, onClick = { Updater.restart() }) { Text("다시 시작해서 업데이트") }
+            }
         }
         engine?.let { Text(it, fontSize = 12.sp, color = Color(0xFF2F6BFF)) }
 

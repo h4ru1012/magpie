@@ -13,8 +13,8 @@ android {
         applicationId = "com.h4ru.magpie"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = (property("magpie.code") as String).toInt()
+        versionName = property("magpie.version") as String
     }
 
     buildTypes {
