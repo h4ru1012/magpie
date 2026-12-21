@@ -30,6 +30,7 @@ object Engine {
                 add(Tools.ytdlp.path)
                 addAll(Ytdlp.options(if (Settings.best) null else 1080, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path))
                 Tools.ffmpeg?.let { add("--ffmpeg-location"); add(it.path) }
+                if (Tools.quickjs.isFile) { add("--js-runtimes"); add("quickjs:${Tools.quickjs.path}") }
                 if (cookies != null) { add("--cookies"); add(cookies.path) }
                 else if (Settings.firefox) { add("--cookies-from-browser"); add("firefox") }
                 add("--encoding"); add("utf-8")

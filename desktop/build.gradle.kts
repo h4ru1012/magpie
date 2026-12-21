@@ -28,9 +28,24 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Magpie"
-            packageVersion = "1.0.0"
+            packageVersion = "0.3.0"
             description = "X·유튜브 등 영상 받기"
             vendor = "h4ru"
+            // https (jdk.crypto.ec), Korean console output (jdk.charsets), Compose (jdk.unsupported).
+            modules("java.net.http", "java.naming", "jdk.crypto.ec", "jdk.charsets", "jdk.unsupported")
+            windows {
+                iconFile.set(project.file("icons/magpie.ico"))
+                upgradeUuid = "7c0f3a52-5d0e-4b1e-9a57-3f6c1b8e2d41" // keep: lets a new version replace the old one
+                perUserInstall = true
+                menu = true
+                shortcut = true
+            }
+            linux {
+                iconFile.set(project.file("icons/magpie.png"))
+                packageName = "magpie"
+                menuGroup = "AudioVideo;Network"
+                shortcut = true
+            }
         }
     }
 }

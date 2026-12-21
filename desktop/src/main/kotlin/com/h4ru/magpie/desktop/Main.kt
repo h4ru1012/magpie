@@ -32,6 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.decodeToImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
@@ -65,11 +67,14 @@ fun main(args: Array<String>) {
         println("${login.label} 로그인 창을 엽니다")
         return println(kotlinx.coroutines.runBlocking { BrowserLogin.login(login) })
     }
+    // Left over from a run that was killed. A day is longer than any download still going.
+    Paths.work.listFiles().orEmpty().filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }.forEach { it.deleteRecursively() }
     application {
         Window(
             onCloseRequest = { Work.cancelAll(); exitApplication() },
             state = rememberWindowState(size = DpSize(560.dp, 760.dp)),
             title = Paths.appName,
+            icon = remember { BitmapPainter(Item::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) },
         ) {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF111111), secondary = Color(0xFF2F6BFF))) {
                 Surface(Modifier.fillMaxSize(), color = Color.White) { Screen() }
