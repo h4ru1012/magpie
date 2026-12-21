@@ -59,7 +59,7 @@ pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), F
     if !ours && fs::read_dir(&o.dir).is_ok_and(|mut d| d.next().is_some()) {
         return Err(Fail::Other(format!("폴더에 다른 파일이 있습니다: {}", o.dir.display())));
     }
-    let msi = if o.integrate { system::old_msi() } else { vec![] };
+    let msi = if o.integrate { system::old_msi(system::OLD_MSI) } else { vec![] };
     let mut busy = vec![o.dir.clone()];
     if !msi.is_empty() {
         busy.push(system::data_dir()); // where the MSI put the program
@@ -90,8 +90,11 @@ pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), F
     let _ = fs::remove_dir_all(&old);
 
     if o.integrate {
+        let data = system::data_dir();
+        system::move_data(&data.with_file_name("Magpie.keep"), &data)?; // an earlier try was cut short
         for code in msi {
-            let _ = system::remove_msi(&code);
+            // Failing to remove it is no reason to undo the new version: both can be there.
+            let _ = system::remove_msi(&code, &data);
         }
         system::register(&o.dir, &p.version, p.unpacked)?;
         system::make_shortcuts(&o.dir, o.desktop)?;
@@ -119,10 +122,9 @@ pub fn uninstall(dir: &Path, data: bool, close_app: bool, integrate: bool) -> Re
     }
     if data {
         let d = system::data_dir();
-        for n in ["tools", "cookies", "work", "web", "updates"] {
-            let _ = fs::remove_dir_all(d.join(n));
+        for n in system::DATA {
+            let _ = if d.join(n).is_dir() { fs::remove_dir_all(d.join(n)) } else { fs::remove_file(d.join(n)) };
         }
-        let _ = fs::remove_file(d.join("settings.properties"));
         let _ = fs::remove_dir(&d); // only when nothing else is left in it
     }
     Ok(())

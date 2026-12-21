@@ -24,6 +24,11 @@ die() { say "$1" "$2" >&2; exit 1; }
 ours() { [ -x "$1/bin/Magpie" ] && [ -f "$1/uninstall.sh" ]; }
 running() { local p; for p in /proc/[0-9]*/exe; do case "$(readlink "$p" 2>/dev/null)" in "$dir/bin/Magpie"*) return 0;; esac; done; return 1; }
 
+# One at a time: closing the app starts a pending update, which must not meet a setup run by hand.
+cache="${XDG_CACHE_HOME:-$HOME/.cache}"; mkdir -p "$cache"
+exec 9> "$cache/magpie-setup.lock"
+flock -n 9 || die "다른 설치가 진행 중입니다." "Another setup is running."
+
 if [ -n "$pid" ]; then for _ in $(seq 300); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done; fi
 if running; then
   [ -n "$update" ] || die "까치가 켜져 있습니다. 끄고 다시 실행해 주세요." "Magpie is open. Close it and try again."
@@ -79,9 +84,9 @@ Categories=AudioVideo;Network;
 END
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$(dirname "$desktop")" 2>/dev/null || true
 
-missing=$(find "$dir/lib" -name '*.so*' -exec ldd {} + 2>/dev/null | awk '/not found/ && !/libjvm|libjli|libjava|libawt|libverify|libnet|libnio|liblcms|libmlib|libfontmanager|libjawt/ { print $1 }' | sort -u | tr '\n' ' ')
+missing=$(find "$dir/lib" -name '*.so*' -exec ldd {} + 2>/dev/null | awk '/not found/ && !/libjvm|libjli|libjava|libawt|libverify|libnet|libnio|liblcms|libmlib|libfontmanager|libjawt/ { print $1 }' | sort -u | tr '\n' ' ') || true # ldd fails on files that are not programs
 [ -n "$missing" ] && say "주의: 시스템에 없는 라이브러리가 있어 안 켜질 수 있습니다: $missing" "Warning: missing system libraries: $missing"
 say "설치했습니다. 앱 목록에서 '까치'를 찾거나 magpie 를 실행하세요." "Installed. Look for Magpie in your apps, or run: magpie"
-if [ -n "$run" ]; then (setsid "$dir/bin/Magpie" >/dev/null 2>&1 &); fi
+if [ -n "$run" ]; then (setsid "$dir/bin/Magpie" >/dev/null 2>&1 9>&- &); fi
 exit 0
 __APP__

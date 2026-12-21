@@ -4,20 +4,29 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::System::ApplicationInstallationAndServicing::MsiEnumRelatedProductsW;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
-use windows::core::{BOOL, HSTRING, Interface, PWSTR};
+use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
 use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+use winreg::enums::HKEY_CURRENT_USER;
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 const NO_WINDOW: u32 = 0x0800_0000;
 pub const EXE: &str = "Magpie.exe";
+
+/// False when another setup or uninstall is at work. Held until this process ends.
+pub fn only_one() -> bool {
+    unsafe {
+        let made = CreateMutexW(None, true, w!(r"Local\MagpieSetup"));
+        made.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
 
 pub fn korean() -> bool {
     unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x12 }
@@ -69,24 +78,46 @@ pub fn unregister() {
     let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(format!(r"{UNINSTALL}\Magpie"));
 }
 
-/// 0.3.0 was an MSI, which put the program into the data folder. Returns its product codes.
-pub fn old_msi() -> Vec<String> {
-    let Ok(root) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(UNINSTALL, KEY_READ) else { return vec![] };
-    root.enum_keys()
-        .flatten()
-        .filter(|name| name.starts_with('{') && name.ends_with('}'))
-        .filter(|name| {
-            root.open_subkey(name).is_ok_and(|k| {
-                let text = |v: &str| k.get_value::<String, _>(v).unwrap_or_default();
-                text("DisplayName") == "Magpie" && text("Publisher") == "h4ru" && k.get_value::<u32, _>("WindowsInstaller").is_ok_and(|v| v == 1)
-            })
-        })
-        .collect()
+/// 0.3.0 was an MSI with this upgrade code.
+pub const OLD_MSI: &str = "{7C0F3A52-5D0E-4B1E-9A57-3F6C1B8E2D41}";
+/// Everything the app itself writes into its data folder.
+pub const DATA: [&str; 6] = ["tools", "cookies", "work", "web", "updates", "settings.properties"];
+
+/// Product codes of the installed MSI versions.
+pub fn old_msi(upgrade: &str) -> Vec<String> {
+    let mut out = vec![];
+    loop {
+        let mut code = [0u16; 39];
+        if unsafe { MsiEnumRelatedProductsW(&HSTRING::from(upgrade), None, out.len() as u32, PWSTR(code.as_mut_ptr())) } != 0 {
+            return out;
+        }
+        out.push(String::from_utf16_lossy(&code[..38]));
+    }
 }
 
-pub fn remove_msi(code: &str) -> Result<(), String> {
-    let s = Command::new("msiexec").args(["/x", code, "/qn", "/norestart"]).creation_flags(NO_WINDOW).status().map_err(|e| e.to_string())?;
-    if s.success() { Ok(()) } else { Err(format!("msiexec {s}")) }
+/// Removes the MSI version. It lived in the data folder and wipes that whole folder when it
+/// goes, so the data waits next to it meanwhile.
+pub fn remove_msi(code: &str, data: &Path) -> std::io::Result<()> {
+    let keep = data.with_file_name("Magpie.keep");
+    move_data(data, &keep)?;
+    let done = Command::new("msiexec").args(["/x", code, "/qn", "/norestart"]).creation_flags(NO_WINDOW).status();
+    move_data(&keep, data)?;
+    let _ = std::fs::remove_dir(&keep);
+    match done?.code() {
+        Some(0 | 3010) => Ok(()), // 3010: done, some file goes at the next restart
+        c => Err(std::io::Error::other(format!("msiexec {c:?}"))),
+    }
+}
+
+/// Also finishes the way back when a run was cut short: what is already there is left alone.
+pub fn move_data(from: &Path, to: &Path) -> std::io::Result<()> {
+    for n in DATA {
+        if from.join(n).exists() && !to.join(n).exists() {
+            std::fs::create_dir_all(to)?;
+            std::fs::rename(from.join(n), to.join(n))?;
+        }
+    }
+    Ok(())
 }
 
 fn folder(id: &windows::core::GUID) -> Option<PathBuf> {
@@ -212,5 +243,31 @@ pub fn start(exe: &Path) {
 pub fn delete_me_later() {
     if let Ok(me) = std::env::current_exe() {
         let _ = Command::new("cmd").raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & del \"{}\"", me.display())).creation_flags(NO_WINDOW).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs a throwaway MSI installed: TEST_MSI_UPGRADE and TEST_MSI_DATA (its folder).
+    #[test]
+    #[ignore]
+    fn msi_goes_and_data_stays() {
+        let upgrade = std::env::var("TEST_MSI_UPGRADE").unwrap();
+        let data = PathBuf::from(std::env::var("TEST_MSI_DATA").unwrap());
+        assert_ne!(upgrade, OLD_MSI);
+        assert!(data.join("app").is_dir());
+        std::fs::create_dir_all(data.join("tools")).unwrap();
+        std::fs::write(data.join(r"tools\yt-dlp.exe"), "tool").unwrap();
+        std::fs::write(data.join("settings.properties"), "saveDir=x").unwrap();
+        let found = old_msi(&upgrade);
+        assert_eq!(found.len(), 1);
+        remove_msi(&found[0], &data).unwrap();
+        assert!(old_msi(&upgrade).is_empty());
+        assert!(!data.join("app").exists());
+        assert_eq!(std::fs::read_to_string(data.join(r"tools\yt-dlp.exe")).unwrap(), "tool");
+        assert_eq!(std::fs::read_to_string(data.join("settings.properties")).unwrap(), "saveDir=x");
+        assert!(!data.with_file_name("Magpie.keep").exists());
     }
 }

@@ -5,7 +5,8 @@
 //! * without it (`uninstall.exe`): removes it
 //!
 //! `--wait <pid>` waits for the running app to end, `--run` starts the app afterwards.
-//! `--dir <folder>`, `--no-integrate` are for testing.
+//! `--dir <folder>` picks the folder. `--no-integrate`, or MAGPIE_SETUP_TEST in the environment (which
+//! also reaches an update started by the app), leaves shortcuts, the app list and the old MSI alone.
 
 mod job;
 mod payload;
@@ -37,7 +38,7 @@ struct Args {
 }
 
 fn args() -> Args {
-    let mut a = Args { silent: false, update: false, run: false, integrate: true, data: false, wait: None, dir: None };
+    let mut a = Args { silent: false, update: false, run: false, integrate: std::env::var_os("MAGPIE_SETUP_TEST").is_none(), data: false, wait: None, dir: None };
     let mut it = std::env::args_os().skip(1);
     while let Some(s) = it.next() {
         match s.to_str().unwrap_or("") {
@@ -68,15 +69,23 @@ fn main() {
         let home = me.parent().unwrap().to_path_buf();
         let copy = std::env::temp_dir().join(format!("magpie-uninstall-{}.exe", std::process::id()));
         if std::fs::copy(&me, &copy).is_ok() {
-            let mut c = std::process::Command::new(&copy);
-            c.args(std::env::args_os().skip(1)).arg("--dir").arg(home).current_dir(std::env::temp_dir());
-            if let Ok(mut child) = c.spawn() && a.silent {
-                std::process::exit(child.wait().ok().and_then(|s| s.code()).unwrap_or(1));
-            }
+            // The copy waits for this process: a running program keeps its folder from being deleted.
+            let _ = std::process::Command::new(&copy)
+                .args(std::env::args_os().skip(1))
+                .arg("--dir")
+                .arg(home)
+                .args(["--wait", &std::process::id().to_string()])
+                .current_dir(std::env::temp_dir())
+                .spawn();
         }
         return;
     }
 
+    // Closing the app starts a pending update. When it was this uninstaller or a setup the user
+    // opened that closed it, that update must give way.
+    if !system::only_one() && (a.update || a.silent) {
+        std::process::exit(3);
+    }
     if let Some(pid) = a.wait {
         system::wait(pid, Duration::from_secs(60));
     }
