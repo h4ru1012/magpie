@@ -27,7 +27,7 @@ class LinksTest {
 
     @Test fun explainsLogin() {
         val out = "WARNING: x\nERROR: [Reddit] 1: Account authentication is required. Use --cookies"
-        assertTrue(SiteEngine.explain(out, "https://www.reddit.com/r/a").startsWith("Reddit 로그인"))
-        assertEquals("지원하지 않는 링크입니다", SiteEngine.explain("ERROR: Unsupported URL: x", "https://a.b/"))
+        assertTrue(Ytdlp.explain(out, "https://www.reddit.com/r/a").startsWith("Reddit 로그인"))
+        assertEquals("지원하지 않는 링크입니다", Ytdlp.explain("ERROR: Unsupported URL: x", "https://a.b/"))
     }
 }

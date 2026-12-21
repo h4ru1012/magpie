@@ -1,0 +1,71 @@
+package com.h4ru.magpie
+
+/**
+ * What Android and the desktop app both tell yt-dlp, and how its output is read.
+ * Android runs yt-dlp inside the app, the desktop app runs the yt-dlp program.
+ */
+object Ytdlp {
+    const val MARK = "MAGPIE|"
+
+    /** Options before the link. [output] is yt-dlp's -o template. */
+    fun options(maxHeight: Int?, output: String): List<String> = listOf(
+        "--no-playlist",
+        "--playlist-end", "20",
+        "--no-mtime",
+        "--restrict-filenames",
+        "--match-filters", "!is_live",
+        "-f", "bv*+ba/b",
+        // At the chosen resolution prefer what every phone and PC player can play.
+        "-S", (maxHeight?.let { "res:$it" } ?: "res") + ",fps,vcodec:h264,acodec:aac",
+        "--merge-output-format", "mp4",
+        "--print", "before_dl:$MARK%(uploader,channel,extractor_key)s  %(title)s",
+        "--no-simulate",
+        "--no-quiet",
+        "--progress",
+        "--newline",
+        "-o", output,
+    )
+
+    /** Same list as option/argument pairs, for APIs that take them that way. */
+    fun pairs(list: List<String>): List<Pair<String, String?>> {
+        val out = mutableListOf<Pair<String, String?>>()
+        var i = 0
+        while (i < list.size) {
+            val next = list.getOrNull(i + 1)
+            if (next != null && !next.startsWith("-")) { out += list[i] to next; i += 2 } else { out += list[i] to null; i++ }
+        }
+        return out
+    }
+
+    sealed interface Line {
+        data class Title(val text: String) : Line
+        data object Merging : Line
+        data class Progress(val fraction: Float) : Line
+    }
+
+    private val PERCENT = Regex("""\[download]\s+([\d.]+)%""")
+
+    fun read(line: String): Line? = when {
+        line.startsWith(MARK) -> Line.Title(line.removePrefix(MARK).trim())
+        line.startsWith("[Merger]") -> Line.Merging
+        else -> PERCENT.find(line)?.groupValues?.get(1)?.toFloatOrNull()?.let { Line.Progress((it / 100f).coerceIn(0f, 1f)) }
+    }
+
+    /** yt-dlp's English error, said plainly in Korean. */
+    fun explain(output: String, url: String, site: String? = Site.of(url)?.label): String {
+        val error = output.lineSequence().lastOrNull { it.startsWith("ERROR:") }?.removePrefix("ERROR:")?.trim().orEmpty()
+        fun has(vararg words: String) = words.any { error.contains(it, true) }
+        return when {
+            has("Unsupported URL") -> "지원하지 않는 링크입니다"
+            has("NSFW", "authentication is required", "log in", "login", "sign in", "cookies", "account") ->
+                if (site != null) "$site 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
+            has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
+            has("No video", "no media") -> "이 링크에는 영상이 없습니다"
+            has("private") -> "비공개 영상입니다"
+            has("unavailable", "removed", "deleted") -> "삭제됐거나 볼 수 없는 영상입니다"
+            has("Unable to download", "timed out", "resolve", "Connection") -> "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
+            error.isNotEmpty() -> "받지 못했습니다: ${error.take(160)}"
+            else -> "받지 못했습니다"
+        }
+    }
+}

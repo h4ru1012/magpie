@@ -16,4 +16,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "magpie"
-include(":app")
+include(":core", ":app")

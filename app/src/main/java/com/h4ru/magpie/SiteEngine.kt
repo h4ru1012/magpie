@@ -41,21 +41,9 @@ class SiteEngine(context: Context) {
         val cookies = File(app.cacheDir, "work/$id.cookies")
         try {
             val request = YoutubeDLRequest(url)
-                .addOption("--no-playlist")
-                .addOption("--playlist-end", 20)
-                .addOption("--no-mtime")
-                .addOption("--restrict-filenames")
-                .addOption("--match-filters", "!is_live")
-                .addOption("-f", "bv*+ba/b")
-                // At the chosen resolution prefer what every phone app can play.
-                .addOption("-S", (maxHeight?.let { "res:$it" } ?: "res") + ",fps,vcodec:h264,acodec:aac")
-                .addOption("--merge-output-format", "mp4")
-                .addOption("--print", "before_dl:$MARK%(uploader,channel,extractor_key)s  %(title)s")
-                .addOption("--no-simulate")
-                .addOption("--no-quiet")
-                .addOption("--progress")
-                .addOption("--newline")
-                .addOption("-o", "${work.absolutePath}/%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s")
+            for ((option, argument) in Ytdlp.pairs(Ytdlp.options(maxHeight, "${work.absolutePath}/%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s"))) {
+                if (argument == null) request.addOption(option) else request.addOption(option, argument)
+            }
             writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
 
             try {
@@ -64,7 +52,7 @@ class SiteEngine(context: Context) {
                 }
             } catch (e: YoutubeDLException) {
                 Log.w("Magpie", "yt-dlp ${version()}: ${e.message}")
-                throw ExtractException(explain(e.message.orEmpty(), url))
+                throw ExtractException(Ytdlp.explain(e.message.orEmpty(), url))
             } catch (e: YoutubeDL.CanceledException) {
                 throw ExtractException("받기를 취소했습니다")
             }
@@ -112,10 +100,11 @@ class SiteEngine(context: Context) {
     fun version(): String? = if (ready) YoutubeDL.getInstance().versionName(app) else null
 
     private fun report(line: String, percent: Float, listener: Listener) {
-        when {
-            line.startsWith(MARK) -> listener.title(line.removePrefix(MARK).trim())
-            line.startsWith("[Merger]") -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
-            line.startsWith("[download]") && '%' in line -> { listener.state("받는 중"); listener.progress((percent / 100f).coerceIn(0f, 1f)) }
+        when (val l = Ytdlp.read(line)) {
+            is Ytdlp.Line.Title -> listener.title(l.text)
+            Ytdlp.Line.Merging -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
+            is Ytdlp.Line.Progress -> { listener.state("받는 중"); listener.progress((percent / 100f).coerceIn(0f, 1f)) }
+            null -> {}
         }
     }
 
@@ -133,26 +122,7 @@ class SiteEngine(context: Context) {
     }?.takeIf { it.startsWith("video/") || it.startsWith("audio/") }
 
     companion object {
-        private const val MARK = "MAGPIE|"
         private const val CHECKED = "checked"
         private const val DAY_MS = 86_400_000L
-
-        internal fun explain(output: String, url: String): String {
-            val error = output.lineSequence().lastOrNull { it.startsWith("ERROR:") }?.removePrefix("ERROR:")?.trim().orEmpty()
-            val site = Site.of(url)?.label
-            fun has(vararg words: String) = words.any { error.contains(it, true) }
-            return when {
-                has("Unsupported URL") -> "지원하지 않는 링크입니다"
-                has("authentication is required", "log in", "login", "sign in", "cookies", "account") ->
-                    if (site != null) "$site 로그인이 필요합니다. 아래에서 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
-                has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
-                has("No video", "no media") -> "이 링크에는 영상이 없습니다"
-                has("private") -> "비공개 영상입니다"
-                has("unavailable", "removed", "deleted") -> "삭제됐거나 볼 수 없는 영상입니다"
-                has("Unable to download", "timed out", "resolve", "Connection") -> "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
-                error.isNotEmpty() -> "받지 못했습니다: ${error.take(160)}"
-                else -> "받지 못했습니다"
-            }
-        }
     }
 }
