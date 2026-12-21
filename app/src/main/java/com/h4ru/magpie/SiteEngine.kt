@@ -77,8 +77,8 @@ class SiteEngine(context: Context) {
                 } catch (e: IOException) { throw ExtractException(e.message ?: "사진을 받지 못했습니다") }
             }
             val site = Site.of(url)?.label
-            // Other sites' photos: beside a video, or because there was nothing yt-dlp could take.
-            if (photos.isEmpty() && (if (ok) Gallery.mixed(url) else Gallery.after(error.orEmpty(), url))) {
+            // Photos: always try gallery-dl after yt-dlp (photos-only when video came through).
+            if (photos.isEmpty() && (ok || Gallery.after(error.orEmpty(), url))) {
                 listener.state("사진 찾는 중")
                 var count = 0
                 val said = gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path) + url) {

@@ -83,8 +83,8 @@ object Engine {
                 }
             }
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
-            // Other sites' photos: beside a video, or because there was nothing yt-dlp could take.
-            if (photos.isEmpty() && (if (ok) Gallery.mixed(url) else Gallery.after(output, url))) {
+            // Photos: always try gallery-dl after yt-dlp (photos-only when video came through).
+            if (photos.isEmpty() && (ok || Gallery.after(output, url))) {
                 val why = gallery(url, ok, cookies, work, listener, login?.label)
                 if (!ok && work.listFiles().isNullOrEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
             } else if (!ok) throw DownloadException(Ytdlp.explain(output, url, login?.label))

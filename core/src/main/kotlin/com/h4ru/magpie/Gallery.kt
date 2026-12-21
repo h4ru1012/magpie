@@ -2,11 +2,7 @@ package com.h4ru.magpie
 
 /** gallery-dl: what yt-dlp is for video, for photo posts of a few hundred sites. */
 object Gallery {
-    /** Sites where a post can hold photos next to a video that yt-dlp already got. */
-    private val MIXED = listOf("instagram.com", "facebook.com", "threads.net", "threads.com", "bsky.app", "tumblr.com", "weibo.com", "vk.com", "pixiv.net", "patreon.com")
     private const val PHOTO = "extension in ('jpg','jpeg','png','webp','gif','avif','heic','bmp')"
-
-    fun mixed(url: String): Boolean = Links.host(url)?.let { h -> MIXED.any { h == it || h.endsWith(".$it") } } == true
 
     /** Whether it makes sense to try after yt-dlp said [output]. */
     fun after(output: String, url: String): Boolean = TweetParser.tweetId(url) == null && "DRM" !in output
