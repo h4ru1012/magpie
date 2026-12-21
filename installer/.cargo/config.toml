@@ -1,0 +1,4 @@
+# The C runtime goes inside: a PC may not have vcruntime140.dll, and when the app starts the
+# installer Windows would take the copy in the app's folder, which could then not be deleted.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
