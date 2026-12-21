@@ -64,7 +64,7 @@ fun main(args: Array<String>) {
     if (args.firstOrNull() == "--get") return getFromCommandLine(args.drop(1))
     if (args.firstOrNull() == "--login") {
         val login = args.getOrNull(1)?.let(Login::of) ?: return println("사이트: " + Login.all.joinToString { it.domain })
-        println("${login.label} 로그인 창을 엽니다")
+        println("${login.label} 로그인 창을 엽니다. 로그인한 뒤 그 창을 닫아 주세요")
         return println(kotlinx.coroutines.runBlocking { BrowserLogin.login(login) })
     }
     // Left over from a run that was killed. A day is longer than any download still going.
@@ -271,10 +271,10 @@ private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 /** Opens the site's login page in a browser window and keeps its cookies, see [BrowserLogin]. */
 private fun openLogin(login: Login, message: (String?) -> Unit, done: () -> Unit) {
     ui.launch {
-        message("${login.label} 로그인 창을 열었습니다. 로그인하면 저절로 닫힙니다")
+        message("${login.label} 로그인 창을 열었습니다. 로그인한 뒤 그 창을 닫아 주세요")
         message(when (val r = BrowserLogin.login(login)) {
             BrowserLogin.Result.Done -> "${login.label} 로그인했습니다"
-            BrowserLogin.Result.Closed -> "${login.label} 로그인 창을 닫았습니다"
+            BrowserLogin.Result.Closed -> "${login.label} 로그인이 되지 않은 채 창이 닫혔습니다"
             is BrowserLogin.Result.Failed -> r.reason + if (Settings.firefox) "" else ". 아래 'Firefox 로그인 쓰기'를 켜면 Firefox 에 로그인된 상태를 씁니다"
         })
         done()
