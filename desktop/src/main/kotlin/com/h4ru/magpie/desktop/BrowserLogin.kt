@@ -1,6 +1,8 @@
 package com.h4ru.magpie.desktop
 
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
@@ -17,14 +19,13 @@ import org.json.JSONObject
 
 /**
  * Logs in with a Chromium browser that is already on the computer (Edge, Chrome,
- * Chromium, Brave), in two steps:
+ * Chromium, Brave): opens the login page in a window on a fresh profile of this app's
+ * own, watches that profile's cookies through DevTools and closes the window once the
+ * login cookie is there. Only the browser is asked for cookies, the page is not touched.
  *
- * 1. An ordinary window of that browser, on a fresh profile of this app's own. The user
- *    logs in there and closes it. Nothing is attached to it: with DevTools on, the
- *    browser tells sites it is run by automation and X refuses the login.
- * 2. The same profile is opened once more without a window or a page, only to read the
- *    login cookies through DevTools (they are encrypted on disk, the browser itself has
- *    to read them).
+ * The DevTools port must be a real number. With port 0 ("pick one") the browser tells
+ * sites it is run by automation (`navigator.webdriver`) and X refuses the login. Reading
+ * the profile after the window was closed is no way out: session cookies are gone then.
  *
  * The profile is deleted afterwards, so the login is kept in one place (the cookie file)
  * and logging out really forgets it.
@@ -53,59 +54,58 @@ object BrowserLogin {
     suspend fun login(login: Login): Result = withContext<Result>(Dispatchers.IO) {
         val exe = browser() ?: return@withContext Result.Failed("Edge·Chrome 같은 브라우저를 찾지 못했습니다")
         val profile = File(profileRoot(exe), UUID.randomUUID().toString()).apply { mkdirs() }
+        val port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+        log("${login.domain}: ${exe.name}", fresh = true)
+        val window = ProcessBuilder(
+            exe.path,
+            "--user-data-dir=${profile.path}",
+            "--remote-debugging-port=$port",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-mode", // so that closing the window ends the browser
+            "--window-size=520,820",
+            "--app=${login.url}",
+        ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+        var cdp: Cdp? = null
         try {
-            val window = start(exe, profile, "--window-size=520,820", "--app=${login.url}")
-            try {
-                while (window.isAlive) delay(300)
-            } finally {
-                stop(window)
+            for (i in 1..60) { cdp = open(port); if (cdp != null) break; delay(250) }
+            val browser = cdp ?: return@withContext Result.Failed("브라우저를 열지 못했습니다").also { log("no DevTools, process alive: ${window.isAlive}") }
+            var seen = emptySet<String>()
+            // Ends when the browser stops answering, which is when its window was closed. The
+            // process started above says nothing: a browser may hand over to another one.
+            while (true) {
+                val mine = siteCookies(browser, login) ?: return@withContext Result.Closed.also { log("window closed") }
+                val names = mine.map { it.optString("name") }.toSet()
+                if (names != seen) { seen = names; log("cookies: ${names.sorted().joinToString(" ")}") } // names only, never values
+                if (mine.any { it.optString("name") == login.cookie && it.optString("value").isNotEmpty() }) {
+                    delay(1500) // the site sets a few more right after
+                    write(Paths.cookieFile(login.domain), siteCookies(browser, login) ?: mine)
+                    log("done")
+                    return@withContext Result.Done
+                }
+                delay(500)
             }
-            val mine = cookies(exe, profile)?.filter { matches(it.optString("domain"), login.domain) }
-                ?: return@withContext Result.Failed("브라우저에서 로그인 정보를 읽지 못했습니다")
-            if (mine.none { it.optString("name") == login.cookie && it.optString("value").isNotEmpty() }) return@withContext Result.Closed
-            write(Paths.cookieFile(login.domain), mine)
-            Result.Done
+            @Suppress("UNREACHABLE_CODE") Result.Closed
         } finally {
+            cdp?.let { runCatching { it.call("Browser.close") }; it.close() }
+            if (!window.waitFor(3, TimeUnit.SECONDS)) { window.descendants().forEach { it.destroyForcibly() }; window.destroyForcibly() }
             // The browser lets go of its files a moment after it exits.
             for (i in 1..20) { if (profile.deleteRecursively()) break; Thread.sleep(150) }
         }
     }
 
-    private fun start(exe: File, profile: File, vararg more: String): Process = ProcessBuilder(
-        exe.path,
-        "--user-data-dir=${profile.path}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-background-mode", // so that closing the window ends the browser
-        *more,
-    ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
-
-    private fun stop(p: Process) {
-        if (p.waitFor(3, TimeUnit.SECONDS)) return
-        p.descendants().forEach { it.destroyForcibly() }
-        p.destroyForcibly()
+    /** Null when the browser is gone. */
+    private fun siteCookies(cdp: Cdp, login: Login): List<JSONObject>? {
+        val all = runCatching { cdp.call("Storage.getCookies").getJSONArray("cookies") }.getOrNull() ?: return null
+        return (0 until all.length()).map { all.getJSONObject(it) }.filter { matches(it.optString("domain"), login.domain) }
     }
 
-    /** Every cookie of [profile], read by the browser itself without showing or loading anything. */
-    private suspend fun cookies(exe: File, profile: File): List<JSONObject>? {
-        // The browser picks a free port and writes it here.
-        val portFile = File(profile, "DevToolsActivePort").apply { delete() }
-        val p = start(exe, profile, "--headless=new", "--remote-debugging-port=0", "about:blank")
-        try {
-            for (i in 1..100) {
-                val port = portFile.takeIf { it.isFile }?.readLines()?.firstOrNull()?.trim()?.toIntOrNull()
-                val cdp = port?.let { open(it) }
-                if (cdp != null) {
-                    val all = runCatching { cdp.call("Storage.getCookies").getJSONArray("cookies") }.getOrNull()
-                    runCatching { cdp.call("Browser.close") }
-                    cdp.close()
-                    return all?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
-                }
-                delay(150)
-            }
-            return null
-        } finally {
-            stop(p)
+    /** What happened in the last login, to find out why one failed. */
+    private fun log(line: String, fresh: Boolean = false) {
+        runCatching {
+            val f = File(Paths.data, "login.log")
+            if (fresh) f.writeText("")
+            f.appendText("${java.time.LocalTime.now().withNano(0)} $line\n")
         }
     }
 
