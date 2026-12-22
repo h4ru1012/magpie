@@ -53,6 +53,14 @@ class LinksTest {
         assertNull(Site.of("https://notredd.it/x"))
     }
 
+    @Test fun listOfLinks() {
+        val a = "https://a.com/1"; val b = "https://b.com/2"
+        assertEquals(listOf(a, b), Links.list("$a\n$b\r\n$a"))
+        assertEquals(listOf(a, b), Links.list("1. $a, 2) $b"))
+        assertEquals(listOf(a), Links.list("제목 $a 출처 $b"))
+        assertEquals(emptyList<String>(), Links.list("없음"))
+    }
+
     @Test fun sharedNames() {
         for (s in listOf("pe.kr", "blogspot.com", "co.kr", "c.kawasaki.jp")) assertTrue(s, Links.shared(s))
         for (s in listOf("a.pe.kr", "naver.com", "city.kawasaki.jp")) assertFalse(s, Links.shared(s))

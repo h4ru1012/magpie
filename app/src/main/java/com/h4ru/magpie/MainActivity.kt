@@ -1,5 +1,6 @@
 package com.h4ru.magpie
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
@@ -114,6 +115,16 @@ class MainActivity : ComponentActivity() {
         try { startActivity(view) } catch (_: Exception) { toast("열 수 있는 앱이 없습니다") }
     }
 
+    private fun share(uris: List<Uri>) {
+        val types = uris.map { (contentResolver.getType(it) ?: "video/mp4").substringBefore('/') }.distinct()
+        val send = (if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+            else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris)))
+            .setType(if (types.size == 1) types[0] + "/*" else "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // The receiving app may only read what is in the clip.
+        send.clipData = ClipData.newRawUri(null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+        startActivity(Intent.createChooser(send, null))
+    }
+
     private fun toast(text: String) = Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show()
 
     /** What the list shows of saved files: the first one's picture and the size of all. */
@@ -143,7 +154,7 @@ class MainActivity : ComponentActivity() {
             }
             if (work.items.isEmpty()) EmptyHint(Modifier.weight(1f), "다른 앱에서 공유해도 됩니다")
             else LazyColumn(Modifier.weight(1f).fillMaxWidth(), rememberListState(work.items.firstOrNull())) { items(work.items, key = { System.identityHashCode(it) }) { ItemRow(it) } }
-            LinkBar(url, { url = it }, "붙여넣기", {
+            LinkBar(url, { url = it }, if (work.sound) "링크 (소리만)" else "링크", "붙여넣기", {
                 val clip = getSystemService(ClipboardManager::class.java).primaryClip
                 url = clip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
             }, ::submit)
@@ -163,16 +174,18 @@ class MainActivity : ComponentActivity() {
         val detail = when {
             item.busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
             item.failed || bytes == 0L -> item.state
-            else -> (if (item.partial) "${Work.PARTIAL} · " else "") + (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
+            else -> (if (item.sound) "소리 · " else "") + (if (item.partial) "${Work.PARTIAL} · " else "") + (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
         }
         DownloadRow(
             item.title, item.url, detail, status, item.progress, remember(seen) { seen?.picture?.asImageBitmap() },
             onOpen = item.files.firstOrNull()?.let { { play(it) } },
             onCancel = { item.job?.cancel() },
-            onRetry = { work.add(item.url) },
+            onRetry = { work.add(item.url, item.sound) },
             actions = if (item.busy) emptyList() else buildList {
-                if (item.failed) add(Action("다시 시도") { work.add(item.url) })
+                if (item.failed || item.partial) add(Action(if (item.failed) "다시 시도" else "빠진 것 다시 받기") { work.add(item.url, item.sound) })
                 item.files.forEachIndexed { i, uri -> add(Action(if (item.files.size == 1) "열기" else "열기 ${i + 1}") { play(uri) }) }
+                if (item.files.isNotEmpty()) add(Action("공유") { share(item.files) })
+                if (!item.sound && item.files.any { "/video/" in it.path.orEmpty() }) add(Action("소리만 받기") { work.add(item.url, true) })
                 add(Action("목록에서 지우기") { work.remove(item) })
             },
         )
@@ -186,6 +199,8 @@ class MainActivity : ComponentActivity() {
                 Text("설정", Modifier.padding(horizontal = 20.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 SettingTitle("받기")
                 SettingSwitch("최고 화질", if (work.fullQuality) "4K까지 받습니다" else "1080p까지 받습니다", work.fullQuality, work::toggleQuality)
+                SettingSwitch("소리만 받기", "영상 대신 소리 파일로 저장합니다", work.sound, work::toggleSound)
+                SettingRow("받은 목록 비우기", "파일은 남습니다", enabled = work.items.any { !it.busy }) { work.clear() }
                 SettingTitle("로그인")
                 SettingRow("X", if (loggedIn) "로그인됨" else "로그인", good = loggedIn) { startActivity(WebActivity.login(this@MainActivity)) }
                 if (loggedIn) SettingRow("X 민감한 콘텐츠 설정") { startActivity(WebActivity.sensitive(this@MainActivity)) }

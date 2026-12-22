@@ -12,14 +12,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** One shared link. [tweetId] is set for X; everything else goes to [SiteEngine]. */
-class Item(val url: String, val tweetId: String?) {
+class Item(val url: String, val tweetId: String?, val sound: Boolean) {
     var job: Job? = null
     var title by mutableStateOf(url)
-    var state by mutableStateOf("사진·영상 찾는 중")
+    var state by mutableStateOf("차례 기다리는 중")
     var progress by mutableStateOf<Float?>(null)
     var busy by mutableStateOf(true)
     var failed by mutableStateOf(false)
@@ -39,6 +41,7 @@ class Work private constructor(private val app: Context) {
     private val downloads = Downloads(app)
     private val sites = SiteEngine(app)
     val extractor = Extractor(app)
+    private val slots = Semaphore(3) // sites block who asks for much at once
 
     var fullQuality by mutableStateOf(prefs.getBoolean(FULL, false))
         private set
@@ -48,25 +51,46 @@ class Work private constructor(private val app: Context) {
         prefs.edit { putBoolean(FULL, fullQuality) }
     }
 
+    /** Keep only the sound of what is added from now on. */
+    var sound by mutableStateOf(prefs.getBoolean(SOUND, false))
+        private set
+
+    fun toggleSound() {
+        sound = !sound
+        prefs.edit { putBoolean(SOUND, sound) }
+    }
+
     fun add(text: String): Boolean {
+        val links = Links.list(text)
+        if (links.size < 2) return add(text, sound)
+        links.forEach { add(it, sound) }
+        return true
+    }
+
+    fun add(text: String, sound: Boolean): Boolean {
         val tweetId = TweetParser.tweetId(text)
         val url = if (tweetId != null) "https://x.com/i/status/$tweetId" else Links.first(text)
         if (url == null) {
             toast("링크를 찾을 수 없습니다")
             return false
         }
-        if (items.any { it.url == url && it.busy }) return true
+        if (items.any { it.url == url && it.sound == sound && it.busy }) return true
         // Files of a tweet are saved one after the other, always in the same order: keep those from the last try.
-        val kept = items.firstOrNull { tweetId != null && it.url == url && it.failed }?.files.orEmpty().takeWhile(downloads::exists)
-        items.removeAll { it.url == url && it.failed }
-        val item = Item(url, tweetId)
+        val old = items.firstOrNull { it.url == url && it.sound == sound && (it.failed || it.partial) }
+        val kept = old?.files.orEmpty().takeWhile(downloads::exists)
+        items.remove(old)
+        val item = Item(url, tweetId, sound)
+        if (old != null) item.title = old.title
         item.files = kept
         items.add(0, item)
         persist()
         KeepAliveService.start(app)
         item.job = scope.launch {
             try {
-                if (tweetId != null) fetchTweet(item, tweetId) else fetchSite(item)
+                slots.withPermit {
+                    item.state = "사진·영상 찾는 중"
+                    if (tweetId != null && !sound) fetchTweet(item, tweetId) else fetchSite(item)
+                }
                 item.state = "저장됨 ${item.files.size}개"
                 item.progress = null
                 item.busy = false
@@ -116,14 +140,22 @@ class Work private constructor(private val app: Context) {
             override fun title(text: String) { item.title = text }
             override fun progress(fraction: Float?) { item.progress = fraction }
         }
-        item.partial = sites.download(item.url, if (fullQuality) null else 1080, listener) { files ->
+        val had = item.files
+        item.partial = sites.download(item.url, if (fullQuality) null else 1080, item.sound, listener) { files ->
             // All or none, so that trying again does not save some of them twice.
+            val all = mutableListOf<Uri>()
+            val new = mutableListOf<Uri>()
             var saved = false
-            try { files.forEach { item.files += downloads.save(it) }; saved = true } finally {
-                if (!saved) { item.files.forEach(downloads::delete); item.files = emptyList() }
-            }
+            try {
+                files.forEach { f -> all += had.firstOrNull { downloads.same(it, f.file) } ?: downloads.save(f).also { new += it } }
+                saved = true
+            } finally { if (!saved) new.forEach(downloads::delete) }
+            item.files = all
         }
+        if (item.partial) item.files = (had + item.files).distinct()
     }
+
+    fun clear() { items.removeAll { !it.busy }; persist() }
 
     fun remove(item: Item) { items.remove(item); persist() }
 
@@ -147,6 +179,7 @@ class Work private constructor(private val app: Context) {
                 put("state", if (item.busy) "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요" else item.state)
                 put("failed", item.failed || item.busy)
                 put("partial", item.partial)
+                put("sound", item.sound)
                 put("files", JSONArray(item.files.map { it.toString() }))
             })
         }
@@ -160,7 +193,7 @@ class Work private constructor(private val app: Context) {
             val o = arr.optJSONObject(i) ?: continue
             val url = o.optString("url").ifEmpty { continue }
             val tweetId = o.opt("tweetId")?.takeIf { it != JSONObject.NULL }?.toString()
-            val item = Item(url, tweetId).apply {
+            val item = Item(url, tweetId, o.optBoolean("sound", false)).apply {
                 title = o.optString("title", url)
                 state = o.optString("state", "")
                 failed = o.optBoolean("failed", false)
@@ -177,6 +210,7 @@ class Work private constructor(private val app: Context) {
     companion object {
         const val PARTIAL = "일부는 받지 못했습니다"
         private const val FULL = "full"
+        private const val SOUND = "sound"
         private const val HISTORY = "history"
         private var instance: Work? = null
 

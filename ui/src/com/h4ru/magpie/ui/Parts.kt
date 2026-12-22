@@ -148,10 +148,10 @@ fun Field(
 }
 
 @Composable
-fun LinkBar(value: String, onChange: (String) -> Unit, pasteLabel: String, onPaste: () -> Unit, onSubmit: () -> Unit) {
+fun LinkBar(value: String, onChange: (String) -> Unit, hint: String, pasteLabel: String, onPaste: () -> Unit, onSubmit: () -> Unit) {
     val p = LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Field(value, onChange, "링크", Modifier.weight(1f), onAction = onSubmit) {
+        Field(value, onChange, hint, Modifier.weight(1f), onAction = onSubmit) {
             IconButton(onPaste) { Icon(Icons.Paste, pasteLabel, Modifier.size(20.dp), tint = p.muted) }
         }
         Surface(onSubmit, Modifier.size(52.dp), enabled = value.isNotBlank(), shape = CircleShape, color = p.text, contentColor = p.back) {

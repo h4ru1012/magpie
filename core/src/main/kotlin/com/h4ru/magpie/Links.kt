@@ -26,6 +26,15 @@ object Links {
 
     fun all(text: String): List<String> = URL.findAll(text).map { bare(it.value) }.filter { host(it) != null }.toList()
 
+    /**
+     * What to download from [text]: every link when it is a plain list of links. In a sentence only the
+     * first counts, because apps add links of their own to what they share.
+     */
+    fun list(text: String): List<String> {
+        val all = all(text).distinct()
+        return if (URL.replace(text, "").none(Char::isLetter)) all else all.take(1)
+    }
+
     /** Without the punctuation of the sentence around it. A bracket that was opened inside the link belongs to it. */
     private fun bare(link: String): String {
         var l = link

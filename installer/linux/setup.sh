@@ -58,7 +58,7 @@ if [ -n "$remove" ]; then
   rm -f -- "$desktop" "$icon"
   [ "$(readlink "$link" 2>/dev/null)" = "$dir/bin/Magpie" ] && rm -f -- "$link"
   if [ -n "$data" ]; then
-    for n in tools cookies work web updates settings.properties login.log; do rm -rf -- "$share/magpie/$n"; done
+    for n in tools cookies work web updates settings.properties login.log history.json history.json.part; do rm -rf -- "$share/magpie/$n"; done
     rmdir -- "$share/magpie" 2>/dev/null || true
   fi
   say "까치를 지웠습니다. 받은 영상은 그대로 있습니다." "Magpie is removed. Your videos are still there."

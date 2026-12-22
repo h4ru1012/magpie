@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -54,6 +55,7 @@ import com.h4ru.magpie.ui.UpdateBanner
 import com.h4ru.magpie.ui.rememberListState
 import com.h4ru.magpie.ui.sizeText
 import java.awt.Desktop
+import java.awt.Taskbar
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.io.File
@@ -65,6 +67,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 fun main(args: Array<String>) {
     Login.moveOld()
@@ -75,6 +78,7 @@ fun main(args: Array<String>) {
         return println(kotlinx.coroutines.runBlocking { BrowserLogin.login(login) })
     }
     thread(isDaemon = true) { Paths.removeOld(Settings.saveDir); BrowserLogin.removeOld() }
+    Work.restore()
     application {
         Window(
             onCloseRequest = { Work.cancelAll(); Updater.onExit(); exitApplication() },
@@ -83,15 +87,30 @@ fun main(args: Array<String>) {
             icon = remember { BitmapPainter(Item::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) },
         ) {
             MagpieTheme(isSystemInDarkTheme()) { Screen() }
+            LaunchedEffect(Unit) { showInTaskbar(window) }
         }
         LaunchedEffect(Unit) { Updater.watch() }
+        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Work.watchClipboard() } }
     }
     // Do not wait for a download thread: the installer may be waiting for this process to end.
     kotlin.system.exitProcess(0)
 }
 
-/** `Magpie --get <link>...`: downloads without a window and prints what happens. */
-private fun getFromCommandLine(links: List<String>) {
+/** How far the downloads are, on the button in the taskbar. It blinks when all are done and the window is not in front. */
+private suspend fun showInTaskbar(window: java.awt.Window) {
+    val bar = runCatching { Taskbar.getTaskbar() }.getOrNull() ?: return
+    var before = -1
+    snapshotFlow { Work.items.filter { it.running }.let { r -> if (r.isEmpty()) -1 else (r.sumOf { (it.progress ?: 0f).toDouble() } / r.size * 100).toInt() } }.collect { now ->
+        if (bar.isSupported(Taskbar.Feature.PROGRESS_VALUE_WINDOW)) bar.setWindowProgressValue(window, now)
+        if (now < 0 && before >= 0 && !window.isFocused && bar.isSupported(Taskbar.Feature.USER_ATTENTION_WINDOW)) bar.requestWindowUserAttention(window)
+        before = now
+    }
+}
+
+/** `Magpie --get [--sound] <link>...`: downloads without a window and prints what happens. */
+private fun getFromCommandLine(args: List<String>) {
+    val sound = args.firstOrNull() == "--sound"
+    val links = if (sound) args.drop(1) else args
     var failed = false
     kotlinx.coroutines.runBlocking {
         for (link in links) {
@@ -102,7 +121,7 @@ private fun getFromCommandLine(links: List<String>) {
                     override fun state(text: String) { if (text != last) { last = text; println(text) } }
                     override fun title(text: String) = println("제목: $text")
                     override fun progress(fraction: Float?) {}
-                })
+                }, sound)
                 got.files.forEach { println("저장: ${it.path} (${it.length()} bytes)") }
                 if (got.partial) { println(PARTIAL); failed = true }
             } catch (e: DownloadException) {
@@ -116,60 +135,8 @@ private fun getFromCommandLine(links: List<String>) {
     if (failed) kotlin.system.exitProcess(1)
 }
 
+private val VIDEO = setOf("mp4", "mkv", "webm", "mov")
 private const val PARTIAL = "일부는 받지 못했습니다"
-
-class Item(val url: String) {
-    var title by mutableStateOf<String?>(null)
-    var state by mutableStateOf("대기 중")
-    var progress by mutableStateOf<Float?>(null)
-    var files by mutableStateOf<List<File>>(emptyList())
-    var error by mutableStateOf<String?>(null)
-    /** Some of the post did not come. */
-    var partial by mutableStateOf(false)
-    var running by mutableStateOf(false)
-    var job: Job? = null
-}
-
-/** The downloads of this run. Each one is its own yt-dlp process. */
-object Work {
-    val items = mutableStateListOf<Item>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    fun add(text: String): Boolean {
-        val url = Links.first(text) ?: return false
-        start(Item(url).also { items.add(0, it) })
-        return true
-    }
-
-    fun start(item: Item) {
-        item.error = null
-        item.running = true
-        item.job = scope.launch {
-            try {
-                val got = Engine.download(item.url, object : Engine.Listener {
-                    override fun state(text: String) { item.state = text }
-                    override fun title(text: String) { item.title = text }
-                    override fun progress(fraction: Float?) { item.progress = fraction }
-                })
-                item.partial = got.partial
-                item.files = got.files
-                item.state = "저장했습니다"
-            } catch (e: CancellationException) {
-                item.error = "받기를 취소했습니다"
-            } catch (e: DownloadException) {
-                item.error = e.message
-            } catch (e: Exception) {
-                e.printStackTrace()
-                item.error = "받지 못했습니다: ${e.message}"
-            } finally {
-                item.running = false
-                item.progress = null
-            }
-        }
-    }
-
-    fun cancelAll() = items.forEach { it.job?.cancel() }
-}
 
 @Composable
 fun Screen() {
@@ -198,7 +165,7 @@ fun Screen() {
         val p = LocalPalette.current
         engine?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.muted, fontSize = 12.sp) }
         message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.bad, fontSize = 13.sp) }
-        LinkBar(link, { link = it; message = null }, "붙여넣고 받기", {
+        LinkBar(link, { link = it; message = null }, if (Settings.sound) "링크 (소리만)" else "링크", "붙여넣고 받기", {
             val clip = runCatching { Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as String }.getOrNull()
             if (clip != null) { link = clip; submit() }
         }, ::submit)
@@ -213,7 +180,7 @@ private fun ItemRow(item: Item) {
     val detail = when (status) {
         Status.Busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
         Status.Failed -> item.error.orEmpty()
-        Status.Done -> (if (item.partial) "$PARTIAL · " else "") + (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
+        Status.Done -> if (item.files.none { it.exists() }) "파일을 옮겼거나 지웠습니다" else (if (item.sound) "소리 · " else "") + (if (item.partial) "$PARTIAL · " else "") + (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
     }
     DownloadRow(
         item.title ?: item.url, item.url, detail, status, item.progress, picture,
@@ -221,10 +188,11 @@ private fun ItemRow(item: Item) {
         onCancel = { item.job?.cancel() },
         onRetry = { Work.start(item) },
         actions = if (item.running) emptyList() else buildList {
-            if (item.error != null) add(Action("다시 시도") { Work.start(item) })
+            if (item.error != null || item.partial) add(Action(if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { Work.start(item) })
             item.files.forEachIndexed { i, f -> add(Action(if (item.files.size == 1) "열기" else "열기 ${i + 1}") { open(f) }) }
             item.files.firstOrNull()?.let { f -> add(Action("폴더") { open(f.parentFile) }) }
-            add(Action("목록에서 지우기") { Work.items.remove(item) })
+            if (!item.sound && item.files.any { it.extension.lowercase() in VIDEO }) add(Action("소리만 받기") { Work.add(Item(item.url, true).also { it.title = item.title }) })
+            add(Action("목록에서 지우기") { Work.remove(item) })
         },
     )
 }
@@ -233,6 +201,8 @@ private fun ItemRow(item: Item) {
 private fun SettingsPage(onBack: () -> Unit) {
     var best by remember { mutableStateOf(Settings.best) }
     var saveDir by remember { mutableStateOf(Settings.saveDir) }
+    var sound by remember { mutableStateOf(Settings.sound) }
+    var clip by remember { mutableStateOf(Settings.clip) }
     var firefox by remember { mutableStateOf(Settings.firefox) }
     var logins by remember { mutableIntStateOf(0) } // bumped to re-read login state
     var site by remember { mutableStateOf("") }
@@ -248,8 +218,11 @@ private fun SettingsPage(onBack: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             SettingTitle("받기")
             SettingSwitch("최고 화질", if (best) "4K까지 받습니다" else "1080p까지 받습니다", best) { best = !best; Settings.best = best }
+            SettingSwitch("소리만 받기", "영상 대신 소리 파일로 저장합니다", sound) { sound = !sound; Settings.sound = sound }
+            SettingSwitch("복사하면 바로 받기", "다른 앱에서 링크를 복사하면 받기 시작합니다", clip) { clip = !clip; Settings.clip = clip }
             SettingRow("저장 폴더 바꾸기", saveDir.path) { chooseDir(saveDir)?.let { saveDir = it; Settings.saveDir = it } }
             SettingRow("저장 폴더 열기") { open(saveDir.apply { mkdirs() }) }
+            SettingRow("받은 목록 비우기", "파일은 남습니다", enabled = Work.items.any { !it.running }) { Work.clear() }
             SettingTitle("로그인")
             key(logins) {
                 (Login.all + Login.customs()).forEach { l ->

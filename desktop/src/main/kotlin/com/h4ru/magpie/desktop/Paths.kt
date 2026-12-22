@@ -126,6 +126,16 @@ object Settings {
         get() = props.getProperty("best") == "true"
         set(v) { props.setProperty("best", v.toString()); save() }
 
+    /** Keep only the sound of what is added from now on. */
+    var sound: Boolean
+        get() = props.getProperty("sound") == "true"
+        set(v) { props.setProperty("sound", v.toString()); save() }
+
+    /** Download links as soon as they are copied anywhere. */
+    var clip: Boolean
+        get() = props.getProperty("clip") == "true"
+        set(v) { props.setProperty("clip", v.toString()); save() }
+
     /** Let yt-dlp read Firefox's logins for sites not logged in here. */
     var firefox: Boolean
         get() = props.getProperty("firefox") == "true"

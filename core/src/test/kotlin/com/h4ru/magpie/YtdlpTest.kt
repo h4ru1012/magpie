@@ -29,6 +29,14 @@ class YtdlpTest {
         assertTrue(text, text.startsWith("연결이 중간에 끊겼습니다"))
     }
 
+    @Test fun soundOnly() {
+        val o = Ytdlp.options(1080, "out", sound = true)
+        assertTrue("-x" in o && "--merge-output-format" !in o)
+        assertTrue("-x" !in Ytdlp.options(1080, "out"))
+        assertEquals("mp3>mp3/m4a", Ytdlp.pairs(o).toMap()["--audio-format"])
+        assertEquals("out", Ytdlp.pairs(o).last().second)
+    }
+
     @Test fun uploaderIsGone() {
         val out = "ERROR: [youtube] a: Video unavailable. The YouTube account associated with this video has been terminated."
         assertEquals("삭제됐거나 볼 수 없는 영상입니다", Ytdlp.explain(out, "https://youtu.be/a"))

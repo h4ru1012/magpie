@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.CookieManager
+import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -35,6 +36,14 @@ class Downloads(context: Context) {
 
     suspend fun save(local: LocalFile): Uri =
         store(local.file.name, local.mime) { out -> local.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
+
+    /** Whether [uri] was saved from the same bytes. */
+    suspend fun same(uri: Uri, file: File): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            resolver.openFileDescriptor(uri, "r")?.use { it.statSize } == file.length() &&
+                resolver.openInputStream(uri)?.use(Updates::sha256) == Updates.sha256(file)
+        }.getOrDefault(false)
+    }
 
     fun exists(uri: Uri): Boolean = runCatching { resolver.openFileDescriptor(uri, "r")?.use { true } }.getOrNull() ?: false
 

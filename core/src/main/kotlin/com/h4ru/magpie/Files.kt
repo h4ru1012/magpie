@@ -9,6 +9,10 @@ private val UNFINISHED = Regex(""".*(\.part|\.ytdl|\.part-Frag.*|_\d{5}\.(f.+|te
 fun finished(dir: File): List<File> =
     dir.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !UNFINISHED.matches(it.name) }.sortedBy { it.name }
 
+private val SOUND = setOf("m4a", "mp3", "opus", "ogg", "aac", "flac", "wav", "wma", "mka")
+
+fun isSound(file: File) = file.extension.lowercase() in SOUND
+
 /** [files] without those whose whole content is the same as an earlier one's. */
 fun withoutCopies(files: List<File>): List<File> {
     val sizes = files.groupingBy { it.length() }.eachCount()

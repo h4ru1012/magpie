@@ -40,21 +40,29 @@ class SiteEngine(context: Context) {
     }
 
     /** Downloads into a private folder, hands the files to [store], then removes the folder. True when something of the post did not come. */
-    suspend fun download(url: String, maxHeight: Int?, listener: Listener, store: suspend (List<LocalFile>) -> Unit): Boolean {
+    suspend fun download(url: String, maxHeight: Int?, sound: Boolean, listener: Listener, store: suspend (List<LocalFile>) -> Unit): Boolean {
         prepare(listener)
-        listener.state("사진·영상 찾는 중")
+        // X locks accounts it finds suspicious, so the account is used only for what needs it.
+        if (TweetParser.tweetId(url) != null && Session.loggedIn()) {
+            try { return attempt(url, maxHeight, sound, false, listener, store) } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
+        }
+        return attempt(url, maxHeight, sound, true, listener, store)
+    }
+
+    private suspend fun attempt(url: String, maxHeight: Int?, sound: Boolean, useLogin: Boolean, listener: Listener, store: suspend (List<LocalFile>) -> Unit): Boolean {
+        listener.state(if (sound) "소리 찾는 중" else "사진·영상 찾는 중")
         val id = UUID.randomUUID().toString()
         val work = File(app.cacheDir, "work/$id")
         work.mkdirs()
         val cookies = File(app.cacheDir, "work/$id.cookies")
         try {
             val request = YoutubeDLRequest(url)
-            for ((option, argument) in Ytdlp.pairs(Ytdlp.options(maxHeight, "${work.absolutePath}/%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s"))) {
+            for ((option, argument) in Ytdlp.pairs(Ytdlp.options(maxHeight, "${work.absolutePath}/%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s", sound))) {
                 if (argument == null) request.addOption(option) else request.addOption(option, argument)
             }
-            writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
+            if (useLogin) writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
 
-            if (Photos.inPages(url)) request.addOption("--dump-pages")
+            if (!sound && Photos.inPages(url)) request.addOption("--dump-pages")
 
             val pages = Pages()
             var error: String? = null
@@ -88,10 +96,10 @@ class SiteEngine(context: Context) {
                     partial = true
                 }
             }
-            val site = Site.of(url)?.label
+            val site = Site.of(url)?.label ?: "X".takeIf { TweetParser.tweetId(url) != null }
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
-            if (photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url, linked)) {
+            if (!sound && photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url, linked)) {
                 listener.state("사진 찾는 중")
                 var count = 0
                 val said = try {
@@ -105,12 +113,12 @@ class SiteEngine(context: Context) {
                     "$e" // what is here must not be lost over this
                 }
                 if (count == 0) Log.w("Magpie", "gallery-dl: ${said.takeLast(1500)}")
-                if (!ok && finished(work).isEmpty()) throw ExtractException(Gallery.explain(said, site.takeIf { linked == null }) ?: Ytdlp.explain(error.orEmpty(), url))
-            } else if (!ok && finished(work).isEmpty()) throw ExtractException(Ytdlp.explain(error.orEmpty(), url))
+                if (!ok && finished(work).isEmpty()) throw ExtractException(Gallery.explain(said, site.takeIf { linked == null }) ?: Ytdlp.explain(error.orEmpty(), url, site))
+            } else if (!ok && finished(work).isEmpty()) throw ExtractException(Ytdlp.explain(error.orEmpty(), url, site))
 
-            val files = withContext(Dispatchers.IO) { withoutCopies(finished(work)) }
+            val files = withContext(Dispatchers.IO) { withoutCopies(finished(work).filter { !sound || isSound(it) }) }
                 .mapNotNull { f -> mime(f)?.let { LocalFile(f, it) } }
-            if (files.isEmpty()) throw ExtractException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
+            if (files.isEmpty()) throw ExtractException((if (sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다") + " (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
             listener.progress(null)
             store(files)
@@ -162,6 +170,7 @@ class SiteEngine(context: Context) {
         when (val l = Ytdlp.read(line)) {
             is Ytdlp.Line.Title -> listener.title(l.text)
             Ytdlp.Line.Merging -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
+            Ytdlp.Line.Extracting -> { listener.state("소리만 꺼내는 중"); listener.progress(null) }
             is Ytdlp.Line.Progress -> { listener.state("받는 중"); listener.progress((percent / 100f).coerceIn(0f, 1f)) }
             null -> {}
         }
@@ -180,6 +189,7 @@ class SiteEngine(context: Context) {
     private fun mime(f: File): String? = when (val ext = f.extension.lowercase()) {
         "mkv" -> "video/x-matroska"
         "opus" -> "audio/ogg"
+        "m4a" -> "audio/mp4"
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
     }?.takeIf { it.startsWith("video/") || it.startsWith("audio/") || it.startsWith("image/") }
 

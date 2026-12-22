@@ -7,8 +7,8 @@ package com.h4ru.magpie
 object Ytdlp {
     const val MARK = "MAGPIE|"
 
-    /** Options before the link. [output] is yt-dlp's -o template. */
-    fun options(maxHeight: Int?, output: String): List<String> = listOf(
+    /** Options before the link. [output] is yt-dlp's -o template. With [sound] only the sound is kept. */
+    fun options(maxHeight: Int?, output: String, sound: Boolean = false): List<String> = listOf(
         "--no-playlist",
         "--playlist-end", "20",
         "--no-mtime",
@@ -16,10 +16,16 @@ object Ytdlp {
         "--match-filters", "!is_live",
         // By default missing pieces are skipped and a video with holes counts as a success.
         "--abort-on-unavailable-fragments",
+    ) + (if (sound) listOf(
+        "-f", "ba/b",
+        "-S", "acodec:aac", // what m4a holds, so that nothing is converted
+        "-x", "--audio-format", "mp3>mp3/m4a",
+    ) else listOf(
         "-f", "bv*+ba/b",
         // At the chosen resolution prefer what every phone and PC player can play.
         "-S", (maxHeight?.let { "res:$it" } ?: "res") + ",fps,vcodec:h264,acodec:aac",
         "--merge-output-format", "mp4",
+    )) + listOf(
         "--print", "before_dl:$MARK%(uploader,channel,extractor_key)s  %(title)s",
         "--no-simulate",
         "--no-quiet",
@@ -42,6 +48,7 @@ object Ytdlp {
     sealed interface Line {
         data class Title(val text: String) : Line
         data object Merging : Line
+        data object Extracting : Line
         data class Progress(val fraction: Float) : Line
     }
 
@@ -50,6 +57,7 @@ object Ytdlp {
     fun read(line: String): Line? = when {
         line.startsWith(MARK) -> Line.Title(line.removePrefix(MARK).trim())
         line.startsWith("[Merger]") -> Line.Merging
+        line.startsWith("[ExtractAudio]") -> Line.Extracting
         else -> PERCENT.find(line)?.groupValues?.get(1)?.toFloatOrNull()?.let { Line.Progress((it / 100f).coerceIn(0f, 1f)) }
     }
 

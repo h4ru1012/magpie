@@ -5,7 +5,9 @@ import com.h4ru.magpie.Pages
 import com.h4ru.magpie.Photos
 import com.h4ru.magpie.TweetParser
 import com.h4ru.magpie.Ytdlp
+import com.h4ru.magpie.Updates
 import com.h4ru.magpie.finished
+import com.h4ru.magpie.isSound
 import com.h4ru.magpie.withoutCopies
 import java.io.File
 import java.io.IOException
@@ -36,17 +38,18 @@ object Engine {
         fun progress(fraction: Float?)
     }
 
-    suspend fun download(url: String, listener: Listener): Saved {
+    /** With [sound] only the sound is kept. [had]: files of an earlier try, which are not saved a second time. */
+    suspend fun download(url: String, listener: Listener, sound: Boolean = false, had: List<File> = emptyList()): Saved {
         Tools.ensure { text, p -> if (text.isNotEmpty()) { listener.state(text); listener.progress(p) } }
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (Login.forUrl(url) == Login.X && (Login.X.loggedIn || Settings.firefox)) {
-            try { return attempt(url, listener, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
+            try { return attempt(url, listener, sound, had, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
         }
-        return attempt(url, listener, useLogin = true)
+        return attempt(url, listener, sound, had, useLogin = true)
     }
 
-    private suspend fun attempt(url: String, listener: Listener, useLogin: Boolean): Saved {
-        listener.state("영상 찾는 중")
+    private suspend fun attempt(url: String, listener: Listener, sound: Boolean, had: List<File>, useLogin: Boolean): Saved {
+        listener.state(if (sound) "소리 찾는 중" else "영상 찾는 중")
         listener.progress(null)
         val id = Paths.runName()
         val work = File(Paths.work, id).apply { mkdirs() }
@@ -58,8 +61,8 @@ object Engine {
             jar.deleteOnExit() // closing the app does not come to the finally below
             val cmd = buildList {
                 add(Tools.ytdlp.path)
-                addAll(Ytdlp.options(if (Settings.best) null else 1080, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path))
-                if (Photos.inPages(url)) add("--dump-pages")
+                addAll(Ytdlp.options(if (Settings.best) null else 1080, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path, sound))
+                if (!sound && Photos.inPages(url)) add("--dump-pages")
                 Tools.ffmpeg?.let { add("--ffmpeg-location"); add(it.path) }
                 if (Tools.quickjs.isFile) { add("--js-runtimes"); add("quickjs:${Tools.quickjs.path}") }
                 if (cookies != null) { add("--cookies"); add(cookies.path) }
@@ -74,6 +77,7 @@ object Engine {
                 when (val l = Ytdlp.read(line)) {
                     is Ytdlp.Line.Title -> listener.title(l.text)
                     Ytdlp.Line.Merging -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
+                    Ytdlp.Line.Extracting -> { listener.state("소리만 꺼내는 중"); listener.progress(null) }
                     is Ytdlp.Line.Progress -> { listener.state("받는 중"); listener.progress(l.fraction) }
                     null -> {}
                 }
@@ -99,7 +103,7 @@ object Engine {
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
-            if (photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
+            if (!sound && photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
                 val why = try {
                     val r = gallery(linked ?: url, ok, cookies, work, listener, login?.label.takeIf { linked == null })
                     partial = r.partial
@@ -110,10 +114,10 @@ object Engine {
                 }
                 if (!ok && finished(work).isEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
             } else if (!ok && (finished(work).isEmpty() || !useLogin)) throw DownloadException(Ytdlp.explain(output, url, login?.label))
-            val made = withoutCopies(finished(work))
-            if (made.isEmpty()) throw DownloadException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
+            val made = withoutCopies(finished(work).filter { !sound || isSound(it) })
+            if (made.isEmpty()) throw DownloadException((if (sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다") + " (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
-            return withContext(Dispatchers.IO) { Saved(store(made, Settings.saveDir), partial) }
+            return withContext(Dispatchers.IO) { Saved(store(made, Settings.saveDir, had), partial) }
         } finally {
             jar.delete()
             // After a cancel the killed programs may hold their files for a moment.
@@ -174,18 +178,21 @@ object Engine {
     }
 
     /** All of [files] or none: a copy that broke off must not look like a video. */
-    private fun store(files: List<File>, dir: File): List<File> {
+    private fun store(files: List<File>, dir: File, had: List<File>): List<File> {
         val done = mutableListOf<File>()
+        val all = mutableListOf<File>()
         val part = File(dir, ".magpie-${Paths.runName()}.part")
         try {
             dir.mkdirs()
             for (f in files) {
+                val same = had.firstOrNull { it.isFile && it.length() == f.length() && Updates.sha256(it) == Updates.sha256(f) }
+                if (same != null) { all += same; continue }
                 f.copyTo(part)
                 // Two downloads may finish with the same name at the same moment.
-                synchronized(this) { done += unique(dir, f.name).also { Files.move(part.toPath(), it.toPath()) } }
+                synchronized(this) { done += unique(dir, f.name).also { Files.move(part.toPath(), it.toPath()); all += it } }
                 f.delete()
             }
-            return done
+            return all
         } catch (e: IOException) {
             val full = dir.isDirectory && dir.usableSpace < files.sumOf { it.length() }
             part.delete()
