@@ -7,26 +7,38 @@ package com.h4ru.magpie
 object Ytdlp {
     const val MARK = "MAGPIE|"
 
-    /** Options before the link. [output] is yt-dlp's -o template. With [sound] only the sound is kept. */
-    fun options(maxHeight: Int?, output: String, sound: Boolean = false): List<String> = listOf(
+    /** Starts the line with everything about one file: its number, then JSON. */
+    const val INFO = "MAGPIEINFO|"
+
+    /**
+     * Options before the link. [output] is yt-dlp's -o template; the file's number has to be the last thing in the name.
+     * [live]: the link is known to be on air now, see [onAir].
+     */
+    fun options(want: Want, output: String, live: Boolean = false): List<String> = listOf(
         "--no-playlist",
         "--playlist-end", "20",
         "--no-mtime",
         "--restrict-filenames",
-        "--match-filters", "!is_live",
         // By default missing pieces are skipped and a video with holes counts as a success.
         "--abort-on-unavailable-fragments",
-    ) + (if (sound) listOf(
+    ) + listOf("--match-filters", if (live) "is_live" else "!is_live") +
+        (if (want.rate > 0) listOf("--limit-rate", "${want.rate}K") else emptyList()) +
+        // Cut where asked and not at the nearest whole picture, which can be seconds away.
+        (if (want.cut && !live) listOf("--download-sections", "*${want.from ?: 0}-${want.to ?: "inf"}", "--force-keyframes-at-cuts") else emptyList()) +
+        (if (want.sound) listOf(
         "-f", "ba/b",
         "-S", "acodec:aac", // what m4a holds, so that nothing is converted
         "-x", "--audio-format", "mp3>mp3/m4a",
+        "--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg",
     ) else listOf(
-        "-f", "bv*+ba/b",
+        // A broadcast that is stopped in the middle must not be two files that were to be joined.
+        "-f", if (live) "b/bv*+ba" else "bv*+ba/b",
         // At the chosen resolution prefer what every phone and PC player can play.
-        "-S", (maxHeight?.let { "res:$it" } ?: "res") + ",fps,vcodec:h264,acodec:aac",
+        "-S", (want.height?.let { "res:$it" } ?: "res") + ",fps,vcodec:h264,acodec:aac",
         "--merge-output-format", "mp4",
-    )) + listOf(
+    ) + (if (want.subs && !live) listOf("--embed-subs", "--sub-langs", "ko,en,ko-.*,en-.*") else emptyList())) + listOf(
         "--print", "before_dl:$MARK%(uploader,channel,extractor_key)s  %(title)s",
+        "--print", "before_dl:$INFO%(autonumber)s|%(.{extractor_key,id,title,uploader,uploader_id,channel,upload_date,description,webpage_url})j",
         "--no-simulate",
         "--no-quiet",
         "--progress",
@@ -49,20 +61,41 @@ object Ytdlp {
         data class Title(val text: String) : Line
         data object Merging : Line
         data object Extracting : Line
-        data class Progress(val fraction: Float) : Line
+        data class About(val number: String, val info: Info) : Line
+        /** [total] bytes, 0 when unknown. */
+        data class Progress(val fraction: Float, val total: Long = 0) : Line
     }
 
-    private val PERCENT = Regex("""\[download]\s+([\d.]+)%""")
+    private val PERCENT = Regex("""\[download]\s+([\d.]+)%(?:\s+of\s+~?\s*([\d.]+)([KMGT]?i?B))?""")
+
+    private fun bytes(number: String, unit: String): Long = ((number.toDoubleOrNull() ?: 0.0) * (1L shl (10 * ("BKMGT".indexOf(unit.firstOrNull() ?: 'B').coerceAtLeast(0))))).toLong()
 
     fun read(line: String): Line? = when {
         line.startsWith(MARK) -> Line.Title(line.removePrefix(MARK).trim())
+        line.startsWith(INFO) -> line.removePrefix(INFO).let { l -> Info.read(l.substringAfter('|'))?.let { Line.About(l.substringBefore('|'), it) } }
         line.startsWith("[Merger]") -> Line.Merging
         line.startsWith("[ExtractAudio]") -> Line.Extracting
-        else -> PERCENT.find(line)?.groupValues?.get(1)?.toFloatOrNull()?.let { Line.Progress((it / 100f).coerceIn(0f, 1f)) }
+        else -> PERCENT.find(line)?.groupValues?.let { (_, done, size, unit) -> done.toFloatOrNull()?.let { Line.Progress((it / 100f).coerceIn(0f, 1f), bytes(size, unit)) } }
     }
+
+    /** The video itself came or would have: only its extras failed, so it is worth another try without them. */
+    fun extrasFailed(output: String) = listOf("subtitle", "thumbnail").any { w -> output.lines().any { it.startsWith("ERROR:") && it.contains(w, true) } }
 
     /** The post was read but has nothing for yt-dlp, which only knows video. */
     fun noVideo(output: String) = listOf("No video", "no media", "No media").any { output.contains(it) }
+
+    /** Nothing came because it is on air now. */
+    fun onAir(output: String) = "does not pass filter (!is_live)" in output
+
+    private val RECORDED = Regex("""time=(\d+:\d\d:\d\d)""")
+
+    /** How long a recording is by now, from ffmpeg's own progress line. */
+    fun recorded(line: String): String? = RECORDED.find(line)?.groupValues?.get(1)
+
+    private val PASSING = listOf(OFFLINE, "네트워크가 끊", "너무 많다고", "시간이 초과", "멈췄습니다. 잠시 뒤")
+
+    /** Whether a failure told with [message] may be gone in a few minutes. */
+    fun passing(message: String) = PASSING.any { it in message }
 
     private const val GONE = "삭제됐거나 볼 수 없는 영상입니다"
     private const val OFFLINE = "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
@@ -86,6 +119,7 @@ object Ytdlp {
             has("account") && has("terminated", "suspended") -> GONE
             has("NSFW", "authentication is required", "log in", "login", "sign in", "cookies", "account") ->
                 if (site != null) "$site 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
+            has("will begin in", "Premieres in") -> "아직 시작하지 않은 방송입니다"
             has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
             noVideo(error) -> "이 링크에는 받을 사진이나 영상이 없습니다"
             has("fragment") -> "영상의 일부를 받을 수 없어 멈췄습니다. 잠시 뒤 다시 시도해 주세요"

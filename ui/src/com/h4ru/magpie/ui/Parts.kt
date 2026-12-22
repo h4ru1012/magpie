@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,11 +92,12 @@ fun MagpieTheme(dark: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun Header(title: String, count: Int, onSettings: () -> Unit) {
+fun Header(title: String, count: Int, onSettings: () -> Unit, buttons: @Composable () -> Unit = {}) {
     val p = LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), fontSize = 32.sp, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
         if (count > 0) Text("${count}편", color = p.muted, fontSize = 13.sp)
+        buttons()
         IconButton(onSettings) { Icon(Icons.Settings, "설정", Modifier.size(20.dp)) }
     }
 }
@@ -148,10 +151,11 @@ fun Field(
 }
 
 @Composable
-fun LinkBar(value: String, onChange: (String) -> Unit, hint: String, pasteLabel: String, onPaste: () -> Unit, onSubmit: () -> Unit) {
+fun LinkBar(value: String, onChange: (String) -> Unit, hint: String, pasteLabel: String, onPaste: () -> Unit, onOptions: () -> Unit, onSubmit: () -> Unit) {
     val p = LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Field(value, onChange, hint, Modifier.weight(1f), onAction = onSubmit) {
+            if (value.isNotBlank()) IconButton(onOptions) { Icon(Icons.Settings, "골라서 받기", Modifier.size(18.dp), tint = p.muted) }
             IconButton(onPaste) { Icon(Icons.Paste, pasteLabel, Modifier.size(20.dp), tint = p.muted) }
         }
         Surface(onSubmit, Modifier.size(52.dp), enabled = value.isNotBlank(), shape = CircleShape, color = p.text, contentColor = p.back) {
@@ -170,7 +174,8 @@ fun rememberListState(newest: Any?): LazyListState {
 
 enum class Status { Busy, Failed, Done }
 
-class Action(val label: String, val run: () -> Unit)
+/** With [more] it is in the menu and not shown at once. */
+class Action(val label: String, val more: Boolean = false, val bad: Boolean = false, val run: () -> Unit)
 
 /** One download. Tapping the row shows its actions, tapping the picture opens the file. */
 @Composable
@@ -211,7 +216,15 @@ fun DownloadRow(
             }
         }
         if (open && actions.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 46.dp, bottom = 8.dp)) {
-            actions.forEach { a -> TextButton(a.run, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(a.label, fontSize = 13.sp) } }
+            actions.filter { !it.more }.forEach { a -> TextButton(a.run, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(a.label, fontSize = 13.sp) } }
+            val rest = actions.filter { it.more }
+            if (rest.isNotEmpty()) Box {
+                var menu by remember { mutableStateOf(false) }
+                TextButton({ menu = true }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("더 보기", fontSize = 13.sp) }
+                DropdownMenu(menu, { menu = false }, containerColor = p.field) {
+                    rest.forEach { a -> DropdownMenuItem({ Text(a.label, color = if (a.bad) p.bad else p.text, fontSize = 14.sp) }, { menu = false; a.run() }) }
+                }
+            }
         }
         HorizontalDivider(color = p.line)
     }

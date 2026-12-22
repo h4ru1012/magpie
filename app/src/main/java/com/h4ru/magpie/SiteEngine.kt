@@ -3,7 +3,7 @@ package com.h4ru.magpie
 import android.content.Context
 import android.util.Log
 import android.webkit.CookieManager
-import android.webkit.MimeTypeMap
+import com.h4ru.magpie.ui.Listener
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
@@ -13,6 +13,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -23,8 +24,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-data class LocalFile(val file: File, val mime: String)
-
 /** Everything that is not X goes through yt-dlp, which runs inside the app. */
 class SiteEngine(context: Context) {
     private val app = context.applicationContext
@@ -33,23 +32,18 @@ class SiteEngine(context: Context) {
     private val setup = Mutex()
     private var ready = false
 
-    interface Listener {
-        fun state(text: String)
-        fun title(text: String)
-        fun progress(fraction: Float?)
-    }
-
     /** Downloads into a private folder, hands the files to [store], then removes the folder. True when something of the post did not come. */
-    suspend fun download(url: String, maxHeight: Int?, sound: Boolean, listener: Listener, store: suspend (List<LocalFile>) -> Unit): Boolean {
+    suspend fun download(url: String, want: Want, listener: Listener, store: suspend (List<Ready>) -> Unit): Boolean {
         prepare(listener)
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (TweetParser.tweetId(url) != null && Session.loggedIn()) {
-            try { return attempt(url, maxHeight, sound, false, listener, store) } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
+            try { return attempt(url, want, false, listener, store) } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
         }
-        return attempt(url, maxHeight, sound, true, listener, store)
+        return attempt(url, want, true, listener, store)
     }
 
-    private suspend fun attempt(url: String, maxHeight: Int?, sound: Boolean, useLogin: Boolean, listener: Listener, store: suspend (List<LocalFile>) -> Unit): Boolean {
+    private suspend fun attempt(url: String, want: Want, useLogin: Boolean, listener: Listener, store: suspend (List<Ready>) -> Unit, live: Boolean = false): Boolean {
+        val sound = want.sound
         listener.state(if (sound) "소리 찾는 중" else "사진·영상 찾는 중")
         val id = UUID.randomUUID().toString()
         val work = File(app.cacheDir, "work/$id")
@@ -57,7 +51,7 @@ class SiteEngine(context: Context) {
         val cookies = File(app.cacheDir, "work/$id.cookies")
         try {
             val request = YoutubeDLRequest(url)
-            for ((option, argument) in Ytdlp.pairs(Ytdlp.options(maxHeight, "${work.absolutePath}/%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s", sound))) {
+            for ((option, argument) in Ytdlp.pairs(Ytdlp.options(want, "${work.absolutePath}/%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s", live))) {
                 if (argument == null) request.addOption(option) else request.addOption(option, argument)
             }
             if (useLogin) writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
@@ -66,17 +60,49 @@ class SiteEngine(context: Context) {
 
             val pages = Pages()
             var error: String? = null
+            val infos = ConcurrentHashMap<String, Info>()
+            var skipped = false // it is on air
+            var stopped = false
+            var tooBig: Long? = null
+            if (live) listener.recording { stopped = true; YoutubeDL.getInstance().destroyProcessById(id) }
             try {
                 runInterruptible(Dispatchers.IO) {
-                    YoutubeDL.getInstance().execute(request, id) { percent, _, line -> if (!pages.take(line)) report(line, percent, listener) }
+                    YoutubeDL.getInstance().execute(request, id) { percent, _, line -> 
+                        if (pages.take(line)) return@execute
+                        if (Ytdlp.onAir(line)) skipped = true
+                        if (live) Ytdlp.recorded(line)?.let { listener.state("녹화 중 $it"); return@execute }
+                        when (val l = Ytdlp.read(line)) {
+                            is Ytdlp.Line.About -> infos[l.number] = l.info
+                            is Ytdlp.Line.Progress -> {
+                                if (l.total > app.cacheDir.usableSpace) { tooBig = l.total; YoutubeDL.getInstance().destroyProcessById(id) }
+                                report(line, percent, listener)
+                            }
+                            else -> report(line, percent, listener)
+                        }
+                    }
                 }
             } catch (e: YoutubeDLException) {
                 Log.w("Magpie", "yt-dlp ${version()}: ${e.message}")
                 error = e.message.orEmpty()
             } catch (e: YoutubeDL.CanceledException) {
-                throw ExtractException("받기를 취소했습니다")
+                tooBig?.let { throw SaveException("남은 공간이 부족합니다 (${it / 1_000_000}MB 필요)") }
+                if (!stopped) throw ExtractException("받기를 취소했습니다")
+                error = ""
             }
+            listener.recording(null)
             listener.progress(null)
+            if (skipped && want.live) return attempt(url, want, useLogin, listener, store, live = true)
+            if (skipped && finished(work).isEmpty()) throw ExtractException("지금 방송 중입니다. 설정에서 '생방송 녹화'를 켜면 받을 수 있습니다")
+            // Stopped by the user, or the broadcast broke off: what is there is kept.
+            if (live && finished(work).isEmpty()) for (part in recordings(work)) {
+                listener.state("녹화한 것을 정리하는 중")
+                val whole = File(work, part.name.removeSuffix(".part"))
+                val (code, said) = Ffmpeg.run(app, listOf("-i", part.path, "-c", "copy", "-bsf:a", "aac_adtstoasc", whole.path))
+                if (code != 0) { whole.delete(); Log.w("Magpie", said.takeLast(1500)) }
+            }
+            if (live && finished(work).isNotEmpty()) error = null
+            // The video is worth more than its subtitles.
+            error?.let { if (want.subs && Ytdlp.extrasFailed(it)) return attempt(url, want.copy(subs = false), useLogin, listener, store) }
 
             val photos = Photos.find(pages.all, url)
             val ok = error == null || photos.isNotEmpty() && Ytdlp.noVideo(error)
@@ -99,11 +125,11 @@ class SiteEngine(context: Context) {
             val site = Site.of(url)?.label ?: "X".takeIf { TweetParser.tweetId(url) != null }
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
-            if (!sound && photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url, linked)) {
+            if (!sound && !live && photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url, linked)) {
                 listener.state("사진 찾는 중")
                 var count = 0
                 val said = try {
-                    val (code, said) = gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path) + (linked ?: url)) {
+                    val (code, said) = gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path, want.rate) + (linked ?: url)) {
                         if (it.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
                     }
                     partial = Gallery.partial(code, ok, count)
@@ -116,12 +142,13 @@ class SiteEngine(context: Context) {
                 if (!ok && finished(work).isEmpty()) throw ExtractException(Gallery.explain(said, site.takeIf { linked == null }) ?: Ytdlp.explain(error.orEmpty(), url, site))
             } else if (!ok && finished(work).isEmpty()) throw ExtractException(Ytdlp.explain(error.orEmpty(), url, site))
 
-            val files = withContext(Dispatchers.IO) { withoutCopies(finished(work).filter { !sound || isSound(it) }) }
-                .mapNotNull { f -> mime(f)?.let { LocalFile(f, it) } }
-            if (files.isEmpty()) throw ExtractException((if (sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다") + " (생방송은 받을 수 없습니다)")
+            var files = withContext(Dispatchers.IO) { withoutCopies(finished(work).filter { !sound || isSound(it) }) }.filter { Downloads.mime(it.name) != null }
+            if (files.isEmpty()) throw ExtractException(if (sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다")
+            if (want.pick && files.size > 1) files = listener.choose(files)
             listener.state("저장하는 중")
             listener.progress(null)
-            store(files)
+            val other = Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url)
+            store(withContext(Dispatchers.IO) { ready(files, infos, other, want, work) })
             return partial
         } finally {
             YoutubeDL.getInstance().destroyProcessById(id)
@@ -172,7 +199,7 @@ class SiteEngine(context: Context) {
             Ytdlp.Line.Merging -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
             Ytdlp.Line.Extracting -> { listener.state("소리만 꺼내는 중"); listener.progress(null) }
             is Ytdlp.Line.Progress -> { listener.state("받는 중"); listener.progress((percent / 100f).coerceIn(0f, 1f)) }
-            null -> {}
+            else -> {}
         }
     }
 
@@ -185,13 +212,6 @@ class SiteEngine(context: Context) {
         file.writeText(Links.cookieFile(site?.domain ?: Links.domain(host), header, System.currentTimeMillis() / 1000 + 86_400))
         return file
     }
-
-    private fun mime(f: File): String? = when (val ext = f.extension.lowercase()) {
-        "mkv" -> "video/x-matroska"
-        "opus" -> "audio/ogg"
-        "m4a" -> "audio/mp4"
-        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-    }?.takeIf { it.startsWith("video/") || it.startsWith("audio/") || it.startsWith("image/") }
 
     companion object {
         private const val CHECKED = "checked"

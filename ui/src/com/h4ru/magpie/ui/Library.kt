@@ -1,0 +1,285 @@
+package com.h4ru.magpie.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import com.h4ru.magpie.Kind
+import com.h4ru.magpie.Links
+import com.h4ru.magpie.Want
+import com.h4ru.magpie.Ytdlp
+import com.h4ru.magpie.kindOf
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A saved file. [at] is a path on the desktop and a content address on Android. */
+data class Kept(val at: String, val name: String, val kind: Kind, val bytes: Long, /** Made here from another file. */ val made: Boolean = false) {
+    fun json(): JSONObject = JSONObject().put("at", at).put("name", name).put("kind", kind.name).put("bytes", bytes).put("made", made)
+}
+
+/** What one download brought. [partial]: something of the post did not come. */
+class Got(val files: List<Kept>, val partial: Boolean)
+
+/** How a download tells what it does. */
+interface Listener {
+    fun state(text: String)
+    fun title(text: String)
+    fun progress(fraction: Float?)
+    /** This file is saved whatever happens to the others. */
+    fun kept(file: Kept) {}
+    /** A broadcast is being recorded until [stop] is called; null when that is over. */
+    fun recording(stop: (() -> Unit)?) {}
+    /** Lets the user pick from [files]; without a user all are kept. */
+    suspend fun choose(files: List<File>): List<File> = files
+}
+
+class Choice(val files: List<File>, val answer: CompletableDeferred<List<File>>)
+
+/** One link in the list. */
+class Item(val url: String, want: Want) {
+    var want by mutableStateOf(want)
+    var title by mutableStateOf<String?>(null)
+    var state by mutableStateOf("")
+    var progress by mutableStateOf<Float?>(null)
+    var files by mutableStateOf<List<Kept>>(emptyList())
+    var error by mutableStateOf<String?>(null)
+    var partial by mutableStateOf(false)
+    var running by mutableStateOf(false)
+    var fav by mutableStateOf(false)
+    var tags by mutableStateOf<List<String>>(emptyList())
+    /** When it was added, 0 when not known (before 0.7). */
+    var added = 0L
+    var stop by mutableStateOf<(() -> Unit)?>(null)
+    var choice by mutableStateOf<Choice?>(null)
+    var job: Job? = null
+
+    val key = Links.key(url)
+    val site = Links.host(url)?.let(Links::domain).orEmpty()
+    val sound get() = want.sound
+    val shown get() = title ?: url
+    val media get() = files.filter { it.kind != Kind.TEXT }
+}
+
+/** What Android and the desktop do in their own ways. */
+interface Host {
+    val scope: CoroutineScope
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+    fun readHistory(): String?
+    fun writeHistory(text: String)
+
+    /** Downloads and saves. [Item.files] has those of an earlier try, which are not saved a second time. */
+    suspend fun download(item: Item, listener: Listener): Got
+    fun look(at: String): Kept
+    fun exists(file: Kept): Boolean
+    /** False when it is still there. */
+    fun delete(file: Kept): Boolean
+    /** Called when the first download starts and when the last one ends. */
+    fun busy(on: Boolean) {}
+    fun finished(item: Item) {}
+    fun say(text: String)
+
+    fun open(file: Kept)
+    fun browse(url: String)
+    fun copy(text: String)
+    fun paste(): String?
+    suspend fun picture(file: Kept, size: Int): ImageBitmap?
+    /** For a file that is not saved yet. */
+    suspend fun picture(file: File, size: Int): ImageBitmap?
+    @Composable fun Player(file: Kept, modifier: Modifier)
+    /** Actions only this system has, the first of them being the one shown at once. */
+    fun actions(item: Item): List<Action>
+}
+
+/** Values kept between runs that the screen follows. */
+class Prefs(private val host: Host) {
+    private inner class Value<T>(private val key: String, private val text: (T) -> String, first: T) {
+        private var value by mutableStateOf(first)
+        operator fun getValue(o: Any?, p: Any?): T = value
+        operator fun setValue(o: Any?, p: Any?, v: T) { value = v; host.put(key, text(v)) }
+    }
+
+    private fun flag(key: String, first: Boolean = false) = Value(key, Boolean::toString, host.get(key)?.toBoolean() ?: first)
+    private fun number(key: String, first: Int) = Value(key, Int::toString, host.get(key)?.toIntOrNull() ?: first)
+
+    var want by Value("want", { it.json().toString() }, host.get("want")?.let { runCatching { Want.of(JSONObject(it)) }.getOrNull() }
+        ?: Want(sound = host.get("sound") == "true", height = if (host.get("best") == "true" || host.get("full") == "true") null else 1080)) // up to 0.6.3
+    var ask by flag("ask")
+    var parallel by number("parallel", 3)
+    var retry by flag("retry", true)
+    var grid by flag("grid")
+    /** Desktop: download links as soon as they are copied. */
+    var clip by flag("clip")
+}
+
+/** The download list. It belongs to the process and not to a window. */
+class Library(val host: Host) {
+    val items = mutableStateListOf<Item>()
+    val prefs = Prefs(host)
+    private val slots = Slots { prefs.parallel } // sites block who asks for much at once
+
+    /** Links that wait until the user has said how to download them. */
+    var asking by mutableStateOf<List<String>>(emptyList())
+    /** Links that were downloaded before, and how they were to be downloaded now. */
+    var again by mutableStateOf<Pair<List<String>, Want>?>(null)
+
+    /** False when there is no link in [text]. */
+    fun offer(text: String, ask: Boolean = prefs.ask): Boolean {
+        val links = Links.list(text)
+        if (links.isEmpty()) return false
+        if (ask) asking = links else take(links, prefs.want)
+        return true
+    }
+
+    /** Downloads what is new of [links] and asks about the rest. */
+    fun take(links: List<String>, want: Want) {
+        val (old, new) = links.partition { l -> has(l, want) }
+        add(new, want)
+        if (old.isNotEmpty()) again = old to want
+    }
+
+    fun has(link: String, want: Want = prefs.want): Boolean = Links.key(link).let { key ->
+        items.any { it.key == key && it.sound == want.sound && !it.want.cut && !want.cut && !it.running && it.error == null && !it.partial && it.files.any(host::exists) }
+    }
+
+    fun add(links: List<String>, want: Want) = links.asReversed().forEach { link ->
+        val key = Links.key(link)
+        val old = items.firstOrNull { it.key == key && it.sound == want.sound && it.want.from == want.from && it.want.to == want.to && (it.running || it.error != null || it.partial) }
+        if (old?.running == true) return@forEach
+        // A try that failed goes on where it was.
+        if (old != null) { items.remove(old); old.want = want }
+        val item = old ?: Item(link, want).apply { added = System.currentTimeMillis() }
+        items.add(0, item)
+        start(item)
+    }
+
+    fun start(item: Item) {
+        if (item.running) return
+        item.error = null
+        item.state = "차례 기다리는 중"
+        item.running = true
+        save()
+        host.busy(true)
+        val listener = object : Listener {
+            override fun state(text: String) { item.state = text }
+            override fun title(text: String) { item.title = text }
+            override fun progress(fraction: Float?) { item.progress = fraction }
+            override fun kept(file: Kept) { item.files += file; save() }
+            override fun recording(stop: (() -> Unit)?) { item.stop = stop }
+            override suspend fun choose(files: List<File>): List<File> = slots.outside {
+                val c = Choice(files, CompletableDeferred())
+                item.state = "저장할 것을 골라 주세요"
+                item.choice = c
+                try { c.answer.await() } finally { item.choice = null }
+            }
+        }
+        item.job = host.scope.launch {
+            try {
+                var tries = 0
+                while (true) try {
+                    val before = item.files
+                    val got = slots.use { host.download(item, listener) }
+                    item.files = (if (got.partial) (before + got.files).distinctBy { it.at } else got.files + before.filter { it.made })
+                    item.partial = got.partial
+                    break
+                } catch (e: Exception) {
+                    if (e is CancellationException || !prefs.retry || tries >= RETRY.size || !Ytdlp.passing(e.message.orEmpty())) throw e
+                    val minutes = RETRY[tries++]
+                    item.progress = null
+                    item.state = "연결이 안 돼 ${minutes}분 뒤 다시 시도합니다"
+                    delay(minutes * 60_000L)
+                }
+            } catch (e: CancellationException) {
+                item.error = "받기를 취소했습니다"
+            } catch (e: Exception) {
+                e.printStackTrace()
+                item.error = e.message ?: "받지 못했습니다"
+            } finally {
+                item.running = false
+                item.progress = null
+                item.stop = null
+                save()
+                host.finished(item)
+                if (items.none { it.running }) host.busy(false)
+            }
+        }
+    }
+
+    fun remove(item: Item) { items.remove(item); save() }
+
+    /** Also removes the files. Those that cannot be removed stay in the list. */
+    fun removeWithFiles(item: Item) {
+        val left = item.files.filter { host.exists(it) && !host.delete(it) }
+        if (left.isEmpty()) return remove(item)
+        item.files = left
+        save()
+        host.say("지우지 못한 파일이 있습니다")
+    }
+
+    fun clear() { items.removeAll { !it.running && !it.fav }; save() }
+
+    fun cancelAll() = items.forEach { it.job?.cancel() }
+
+    fun change(item: Item, change: Item.() -> Unit) { item.change(); save() }
+
+    @Synchronized fun save() = host.writeHistory(JSONArray(items.toList().map(::json)).toString())
+
+    private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial)
+        // Read again only when the app was closed in the middle.
+        .put("error", if (i.running) "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요" else i.error)
+        .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added)
+        .put("files", JSONArray(i.files.map(Kept::json)))
+
+    fun restore() {
+        val all = host.readHistory()?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return
+        for (n in 0 until all.length()) all.optJSONObject(n)?.let(::item)?.let(items::add)
+    }
+
+    private fun item(o: JSONObject): Item? {
+        fun s(key: String) = o.opt(key)?.takeIf { it != JSONObject.NULL }?.toString()?.ifEmpty { null }
+        val url = s("url") ?: return null
+        return Item(url, o.optJSONObject("want")?.let(Want::of) ?: Want(sound = o.optBoolean("sound"))).apply {
+            title = s("title")
+            error = s("error") ?: s("state").takeIf { o.optBoolean("failed") } // Android up to 0.6.3
+            partial = o.optBoolean("partial")
+            fav = o.optBoolean("fav")
+            added = o.optLong("added")
+            tags = strings(o.optJSONArray("tags"))
+            files = o.optJSONArray("files")?.let { a -> (0 until a.length()).mapNotNull { file(a.opt(it)) } }.orEmpty()
+        }
+    }
+
+    private fun file(o: Any?): Kept? = when (o) {
+        is String -> host.look(o)
+        is JSONObject -> o.optString("name").let { name -> Kept(o.optString("at"), name, Kind.entries.firstOrNull { it.name == o.optString("kind") } ?: kindOf(name), o.optLong("bytes"), o.optBoolean("made")) }
+        else -> null
+    }
+
+    private fun strings(a: JSONArray?) = a?.let { (0 until it.length()).map(it::optString) }.orEmpty()
+
+    companion object {
+        const val PARTIAL = "일부는 받지 못했습니다"
+        private val RETRY = listOf(1, 5, 20)
+    }
+}
+
+/** What of the list is shown. */
+data class Filter(val text: String = "", val kind: Kind? = null, val site: String? = null, val tag: String? = null, val fav: Boolean = false, val failed: Boolean = false) {
+    val on get() = this != Filter()
+
+    fun has(i: Item): Boolean {
+        if (kind != null && i.files.none { it.kind == kind } || site != null && i.site != site || tag != null && tag !in i.tags || fav && !i.fav || failed && i.error == null && !i.partial) return false
+        // Every word has to be somewhere.
+        return text.split(' ').filter(String::isNotEmpty).all { w -> i.shown.contains(w, true) || i.url.contains(w, true) || i.tags.any { it.contains(w, true) } }
+    }
+}

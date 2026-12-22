@@ -37,23 +37,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.h4ru.magpie.DownloadException
 import com.h4ru.magpie.Links
-import com.h4ru.magpie.ui.Action
-import com.h4ru.magpie.ui.DownloadRow
-import com.h4ru.magpie.ui.EmptyHint
-import com.h4ru.magpie.ui.Header
-import com.h4ru.magpie.ui.Icons
-import com.h4ru.magpie.ui.LinkBar
-import com.h4ru.magpie.ui.LocalPalette
-import com.h4ru.magpie.ui.MagpieTheme
-import com.h4ru.magpie.ui.SettingRow
-import com.h4ru.magpie.ui.SettingSwitch
-import com.h4ru.magpie.ui.SettingTitle
-import com.h4ru.magpie.ui.SiteField
-import com.h4ru.magpie.ui.Status
-import com.h4ru.magpie.ui.UpdateBanner
-import com.h4ru.magpie.ui.rememberListState
-import com.h4ru.magpie.ui.sizeText
+import com.h4ru.magpie.ui.*
 import java.awt.Desktop
 import java.awt.Taskbar
 import java.awt.Toolkit
@@ -78,19 +64,19 @@ fun main(args: Array<String>) {
         return println(kotlinx.coroutines.runBlocking { BrowserLogin.login(login) })
     }
     thread(isDaemon = true) { Paths.removeOld(Settings.saveDir); BrowserLogin.removeOld() }
-    Work.restore()
+    Desk.lib.restore()
     application {
         Window(
-            onCloseRequest = { Work.cancelAll(); Updater.onExit(); exitApplication() },
+            onCloseRequest = { Desk.lib.cancelAll(); Updater.onExit(); exitApplication() },
             state = rememberWindowState(size = DpSize(560.dp, 760.dp)),
             title = Paths.appName,
-            icon = remember { BitmapPainter(Item::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) },
+            icon = remember { BitmapPainter(Desk::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) },
         ) {
             MagpieTheme(isSystemInDarkTheme()) { Screen() }
             LaunchedEffect(Unit) { showInTaskbar(window) }
         }
         LaunchedEffect(Unit) { Updater.watch() }
-        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Work.watchClipboard() } }
+        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Desk.watchClipboard() } }
     }
     // Do not wait for a download thread: the installer may be waiting for this process to end.
     kotlin.system.exitProcess(0)
@@ -100,7 +86,7 @@ fun main(args: Array<String>) {
 private suspend fun showInTaskbar(window: java.awt.Window) {
     val bar = runCatching { Taskbar.getTaskbar() }.getOrNull() ?: return
     var before = -1
-    snapshotFlow { Work.items.filter { it.running }.let { r -> if (r.isEmpty()) -1 else (r.sumOf { (it.progress ?: 0f).toDouble() } / r.size * 100).toInt() } }.collect { now ->
+    snapshotFlow { Desk.lib.items.filter { it.running }.let { r -> if (r.isEmpty()) -1 else (r.sumOf { (it.progress ?: 0f).toDouble() } / r.size * 100).toInt() } }.collect { now ->
         if (bar.isSupported(Taskbar.Feature.PROGRESS_VALUE_WINDOW)) bar.setWindowProgressValue(window, now)
         if (now < 0 && before >= 0 && !window.isFocused && bar.isSupported(Taskbar.Feature.USER_ATTENTION_WINDOW)) bar.requestWindowUserAttention(window)
         before = now
@@ -117,13 +103,13 @@ private fun getFromCommandLine(args: List<String>) {
             val url = Links.first(link) ?: run { println("링크가 아닙니다: $link"); failed = true; null } ?: continue
             var last = ""
             try {
-                val got = Engine.download(url, object : Engine.Listener {
+                val got = Engine.download(url, object : Listener {
                     override fun state(text: String) { if (text != last) { last = text; println(text) } }
                     override fun title(text: String) = println("제목: $text")
                     override fun progress(fraction: Float?) {}
-                }, sound)
+                }, Desk.lib.prefs.want.let { if (sound) it.copy(sound = true) else it })
                 got.files.forEach { println("저장: ${it.path} (${it.length()} bytes)") }
-                if (got.partial) { println(PARTIAL); failed = true }
+                if (got.partial) { println(Library.PARTIAL); failed = true }
             } catch (e: DownloadException) {
                 println("실패: ${e.message}"); failed = true
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -135,74 +121,34 @@ private fun getFromCommandLine(args: List<String>) {
     if (failed) kotlin.system.exitProcess(1)
 }
 
-private val VIDEO = setOf("mp4", "mkv", "webm", "mov")
-private const val PARTIAL = "일부는 받지 못했습니다"
-
 @Composable
 fun Screen() {
     var settings by remember { mutableStateOf(false) }
-    var link by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf<String?>(null) }
     var engine by remember { mutableStateOf<String?>(null) }
+    val shell = remember { Shell() }
 
     LaunchedEffect(Unit) {
         runCatching { Tools.ensure { text, p -> engine = if (text.isEmpty()) null else text + (p?.let { " ${(it * 100).toInt()}%" } ?: "") } }
             .onFailure { engine = "받기 엔진을 준비하지 못했습니다: ${it.message}" }
     }
-    if (settings) return SettingsPage { settings = false }
+    if (settings) return SettingsPage(shell) { settings = false }
 
-    fun submit() {
-        message = if (Work.add(link)) { link = ""; null } else "링크를 찾지 못했습니다"
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        Header(Paths.appName, Work.items.size) { settings = true }
+    MainScreen(Desk.lib, shell, Paths.appName, "붙여넣기 버튼을 누르면 바로 받습니다", true, { settings = true }, {
         Updater.ready?.let { r ->
-            UpdateBanner("새 버전 ${r.version} 준비됨" + if (r.notes.isEmpty()) "" else ": ${r.notes}", "다시 시작해서 업데이트", Work.items.none { it.running }) { Updater.restart() }
+            UpdateBanner("새 버전 ${r.version} 준비됨" + if (r.notes.isEmpty()) "" else ": ${r.notes}", "다시 시작해서 업데이트", Desk.lib.items.none { it.running }) { Updater.restart() }
         }
-        if (Work.items.isEmpty()) EmptyHint(Modifier.weight(1f), "붙여넣기 버튼을 누르면 바로 받습니다")
-        else LazyColumn(Modifier.weight(1f).fillMaxWidth(), rememberListState(Work.items.firstOrNull())) { items(Work.items, key = { System.identityHashCode(it) }) { ItemRow(it) } }
+    }) {
         val p = LocalPalette.current
         engine?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.muted, fontSize = 12.sp) }
-        message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.bad, fontSize = 13.sp) }
-        LinkBar(link, { link = it; message = null }, if (Settings.sound) "링크 (소리만)" else "링크", "붙여넣고 받기", {
-            val clip = runCatching { Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as String }.getOrNull()
-            if (clip != null) { link = clip; submit() }
-        }, ::submit)
+        Desk.note?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.muted, fontSize = 13.sp) }
     }
 }
 
 @Composable
-private fun ItemRow(item: Item) {
-    val picture by produceState<ImageBitmap?>(null, item.files) { value = item.files.firstNotNullOfOrNull { Thumbs.of(it) } }
-    val bytes = remember(item.files) { item.files.sumOf { it.length() } }
-    val status = if (item.running) Status.Busy else if (item.error != null) Status.Failed else Status.Done
-    val detail = when (status) {
-        Status.Busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
-        Status.Failed -> item.error.orEmpty()
-        Status.Done -> if (item.files.none { it.exists() }) "파일을 옮겼거나 지웠습니다" else (if (item.sound) "소리 · " else "") + (if (item.partial) "$PARTIAL · " else "") + (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
-    }
-    DownloadRow(
-        item.title ?: item.url, item.url, detail, status, item.progress, picture,
-        onOpen = item.files.firstOrNull()?.let { { open(it) } },
-        onCancel = { item.job?.cancel() },
-        onRetry = { Work.start(item) },
-        actions = if (item.running) emptyList() else buildList {
-            if (item.error != null || item.partial) add(Action(if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { Work.start(item) })
-            item.files.forEachIndexed { i, f -> add(Action(if (item.files.size == 1) "열기" else "열기 ${i + 1}") { open(f) }) }
-            item.files.firstOrNull()?.let { f -> add(Action("폴더") { open(f.parentFile) }) }
-            if (!item.sound && item.files.any { it.extension.lowercase() in VIDEO }) add(Action("소리만 받기") { Work.add(Item(item.url, true).also { it.title = item.title }) })
-            add(Action("목록에서 지우기") { Work.remove(item) })
-        },
-    )
-}
-
-@Composable
-private fun SettingsPage(onBack: () -> Unit) {
-    var best by remember { mutableStateOf(Settings.best) }
+private fun SettingsPage(shell: Shell, onBack: () -> Unit) {
+    val lib = Desk.lib
+    val prefs = lib.prefs
     var saveDir by remember { mutableStateOf(Settings.saveDir) }
-    var sound by remember { mutableStateOf(Settings.sound) }
-    var clip by remember { mutableStateOf(Settings.clip) }
     var firefox by remember { mutableStateOf(Settings.firefox) }
     var logins by remember { mutableIntStateOf(0) } // bumped to re-read login state
     var site by remember { mutableStateOf("") }
@@ -217,12 +163,11 @@ private fun SettingsPage(onBack: () -> Unit) {
         note?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontSize = 13.sp) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             SettingTitle("받기")
-            SettingSwitch("최고 화질", if (best) "4K까지 받습니다" else "1080p까지 받습니다", best) { best = !best; Settings.best = best }
-            SettingSwitch("소리만 받기", "영상 대신 소리 파일로 저장합니다", sound) { sound = !sound; Settings.sound = sound }
-            SettingSwitch("복사하면 바로 받기", "다른 앱에서 링크를 복사하면 받기 시작합니다", clip) { clip = !clip; Settings.clip = clip }
+            WantSettings(prefs)
+            SettingSwitch("복사하면 바로 받기", "다른 앱에서 링크를 복사하면 받기 시작합니다", prefs.clip) { prefs.clip = !prefs.clip }
             SettingRow("저장 폴더 바꾸기", saveDir.path) { chooseDir(saveDir)?.let { saveDir = it; Settings.saveDir = it } }
             SettingRow("저장 폴더 열기") { open(saveDir.apply { mkdirs() }) }
-            SettingRow("받은 목록 비우기", "파일은 남습니다", enabled = Work.items.any { !it.running }) { Work.clear() }
+            ListSettings(lib, shell)
             SettingTitle("로그인")
             key(logins) {
                 (Login.all + Login.customs()).forEach { l ->
@@ -248,13 +193,14 @@ private fun SettingsPage(onBack: () -> Unit) {
             Updater.version?.let { SettingTitle("버전 $it") }
         }
     }
+    shell.dialog?.invoke()
 }
 
 // Outside the page: a login window may still be open when the page is left.
 private var loggingIn by mutableStateOf(false)
 private var note by mutableStateOf<String?>(null)
 
-private fun open(f: File) {
+internal fun open(f: File) {
     runCatching { Desktop.getDesktop().open(f) }.onFailure {
         // Some Linux desktops lack AWT's Desktop support.
         runCatching { ProcessBuilder("xdg-open", f.path).start() }

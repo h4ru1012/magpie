@@ -30,9 +30,9 @@ class YtdlpTest {
     }
 
     @Test fun soundOnly() {
-        val o = Ytdlp.options(1080, "out", sound = true)
+        val o = Ytdlp.options(Want(sound = true), "out")
         assertTrue("-x" in o && "--merge-output-format" !in o)
-        assertTrue("-x" !in Ytdlp.options(1080, "out"))
+        assertTrue("-x" !in Ytdlp.options(Want(), "out"))
         assertEquals("mp3>mp3/m4a", Ytdlp.pairs(o).toMap()["--audio-format"])
         assertEquals("out", Ytdlp.pairs(o).last().second)
     }

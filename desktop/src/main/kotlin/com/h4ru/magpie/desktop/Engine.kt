@@ -6,6 +6,15 @@ import com.h4ru.magpie.Photos
 import com.h4ru.magpie.TweetParser
 import com.h4ru.magpie.Ytdlp
 import com.h4ru.magpie.Updates
+import com.h4ru.magpie.DownloadException
+import com.h4ru.magpie.SaveException
+import com.h4ru.magpie.recordings
+import com.h4ru.magpie.ui.Listener
+import com.h4ru.magpie.Info
+import com.h4ru.magpie.Links
+import com.h4ru.magpie.Ready
+import com.h4ru.magpie.Want
+import com.h4ru.magpie.ready
 import com.h4ru.magpie.finished
 import com.h4ru.magpie.isSound
 import com.h4ru.magpie.withoutCopies
@@ -22,33 +31,23 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-open class DownloadException(message: String) : Exception(message)
-
-/** The files came but could not be put into the save folder. Asking the site again does not help. */
-class SaveException(message: String) : DownloadException(message)
-
 /** [partial]: something of the post did not come. */
 class Saved(val files: List<File>, val partial: Boolean)
 
 /** Runs the yt-dlp program for one link and moves what it made into the save folder. */
 object Engine {
-    interface Listener {
-        fun state(text: String)
-        fun title(text: String)
-        fun progress(fraction: Float?)
-    }
-
-    /** With [sound] only the sound is kept. [had]: files of an earlier try, which are not saved a second time. */
-    suspend fun download(url: String, listener: Listener, sound: Boolean = false, had: List<File> = emptyList()): Saved {
+    /** [had]: files of an earlier try, which are not saved a second time. */
+    suspend fun download(url: String, listener: Listener, want: Want, had: List<File> = emptyList()): Saved {
         Tools.ensure { text, p -> if (text.isNotEmpty()) { listener.state(text); listener.progress(p) } }
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (Login.forUrl(url) == Login.X && (Login.X.loggedIn || Settings.firefox)) {
-            try { return attempt(url, listener, sound, had, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
+            try { return attempt(url, listener, want, had, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
         }
-        return attempt(url, listener, sound, had, useLogin = true)
+        return attempt(url, listener, want, had, useLogin = true)
     }
 
-    private suspend fun attempt(url: String, listener: Listener, sound: Boolean, had: List<File>, useLogin: Boolean): Saved {
+    private suspend fun attempt(url: String, listener: Listener, want: Want, had: List<File>, useLogin: Boolean, live: Boolean = false): Saved {
+        val sound = want.sound
         listener.state(if (sound) "소리 찾는 중" else "영상 찾는 중")
         listener.progress(null)
         val id = Paths.runName()
@@ -61,7 +60,7 @@ object Engine {
             jar.deleteOnExit() // closing the app does not come to the finally below
             val cmd = buildList {
                 add(Tools.ytdlp.path)
-                addAll(Ytdlp.options(if (Settings.best) null else 1080, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path, sound))
+                addAll(Ytdlp.options(want, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path, live))
                 if (!sound && Photos.inPages(url)) add("--dump-pages")
                 Tools.ffmpeg?.let { add("--ffmpeg-location"); add(it.path) }
                 if (Tools.quickjs.isFile) { add("--js-runtimes"); add("quickjs:${Tools.quickjs.path}") }
@@ -72,18 +71,33 @@ object Engine {
                 add(url)
             }
             val pages = Pages()
-            val (code, output) = run(cmd) { line ->
+            val infos = java.util.concurrent.ConcurrentHashMap<String, Info>()
+            var stopped = false
+            val (code, output) = run(cmd, { p -> if (live) listener.recording { stopped = true; kill(p) } }) { line ->
                 if (pages.take(line)) return@run false
+                if (live) Ytdlp.recorded(line)?.let { listener.state("녹화 중 $it"); return@run false }
                 when (val l = Ytdlp.read(line)) {
                     is Ytdlp.Line.Title -> listener.title(l.text)
                     Ytdlp.Line.Merging -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
                     Ytdlp.Line.Extracting -> { listener.state("소리만 꺼내는 중"); listener.progress(null) }
-                    is Ytdlp.Line.Progress -> { listener.state("받는 중"); listener.progress(l.fraction) }
+                    is Ytdlp.Line.About -> { infos[l.number] = l.info; return@run false }
+                    is Ytdlp.Line.Progress -> {
+                        room(l.total)
+                        listener.state("받는 중"); listener.progress(l.fraction) }
                     null -> {}
                 }
                 true
             }
+            listener.recording(null)
             listener.progress(null)
+            if (!live && want.live && Ytdlp.onAir(output)) return attempt(url, listener, want, had, useLogin, live = true)
+            // Stopped by the user, or the broadcast broke off: what is there is kept.
+            if (live && (stopped || code != 0) && finished(work).isEmpty()) for (part in recordings(work)) {
+                listener.state("녹화한 것을 정리하는 중")
+                val whole = File(work, part.name.removeSuffix(".part"))
+                Ffmpeg.run(listOf("-i", part.path, "-c", "copy", "-bsf:a", "aac_adtstoasc", whole.path)).let { (c, o) -> if (c != 0) { whole.delete(); System.err.println(o) } }
+            }
+            if (live && finished(work).isNotEmpty()) return save(url, id, infos, want, work, had, listener, false)
             val photos = Photos.find(pages.all, url)
             val ok = code == 0 || photos.isNotEmpty() && Ytdlp.noVideo(output)
             var partial = !ok
@@ -100,12 +114,13 @@ object Engine {
                     }
                 }
             }
+            if (!ok && Ytdlp.extrasFailed(output) && want.subs) return attempt(url, listener, want.copy(subs = false), had, useLogin)
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
             if (!sound && photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
                 val why = try {
-                    val r = gallery(linked ?: url, ok, cookies, work, listener, login?.label.takeIf { linked == null })
+                    val r = gallery(linked ?: url, ok, want.rate, cookies, work, listener, login?.label.takeIf { linked == null })
                     partial = r.partial
                     r.why
                 } catch (e: IOException) {
@@ -114,10 +129,8 @@ object Engine {
                 }
                 if (!ok && finished(work).isEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
             } else if (!ok && (finished(work).isEmpty() || !useLogin)) throw DownloadException(Ytdlp.explain(output, url, login?.label))
-            val made = withoutCopies(finished(work).filter { !sound || isSound(it) })
-            if (made.isEmpty()) throw DownloadException((if (sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다") + " (생방송은 받을 수 없습니다)")
-            listener.state("저장하는 중")
-            return withContext(Dispatchers.IO) { Saved(store(made, Settings.saveDir, had), partial) }
+            if (Ytdlp.onAir(output) && finished(work).isEmpty()) throw DownloadException("지금 방송 중입니다. 설정에서 '생방송 녹화'를 켜면 받을 수 있습니다")
+            return save(url, id, infos, want, work, had, listener, partial)
         } finally {
             jar.delete()
             // After a cancel the killed programs may hold their files for a moment.
@@ -125,16 +138,24 @@ object Engine {
         }
     }
 
+    private suspend fun save(url: String, id: String, infos: Map<String, Info>, want: Want, work: File, had: List<File>, listener: Listener, partial: Boolean): Saved {
+        var made = withoutCopies(finished(work).filter { !want.sound || isSound(it) })
+        if (made.isEmpty()) throw DownloadException(if (want.sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다")
+        if (want.pick && made.size > 1) made = listener.choose(made)
+        listener.state("저장하는 중")
+        return withContext(Dispatchers.IO) { Saved(store(ready(made, infos, Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url), want, work), Settings.saveDir, had), partial) }
+    }
+
     /** [why] nothing came, when gallery-dl can tell. */
     private class Photographed(val partial: Boolean, val why: String?)
 
     /** Runs gallery-dl into [work]. */
-    private suspend fun gallery(url: String, photosOnly: Boolean, cookies: File?, work: File, listener: Listener, site: String?): Photographed {
+    private suspend fun gallery(url: String, photosOnly: Boolean, rate: Int, cookies: File?, work: File, listener: Listener, site: String?): Photographed {
         if (!Tools.ensureGallery { text, p -> listener.state(text); listener.progress(p) }) return Photographed(!photosOnly, null)
         listener.state("사진 찾는 중")
         listener.progress(null)
         var count = 0
-        val (code, output) = run(listOf(Tools.gallerydl.path) + Gallery.options(work.path, photosOnly, cookies?.path) + url) { line ->
+        val (code, output) = run(listOf(Tools.gallerydl.path) + Gallery.options(work.path, photosOnly, cookies?.path, rate) + url) { line ->
             if (line.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
             true
         }
@@ -143,12 +164,13 @@ object Engine {
     }
 
     /** Runs a program and returns its exit code and last lines. [line] says whether a line is worth keeping. */
-    private suspend fun run(cmd: List<String>, line: (String) -> Boolean): Pair<Int, String> {
+    internal suspend fun run(cmd: List<String>, started: (Process) -> Unit = {}, line: (String) -> Boolean): Pair<Int, String> {
         val tail = ArrayDeque<String>()
         val p = ProcessBuilder(cmd).redirectErrorStream(true).apply {
             environment()["PYTHONIOENCODING"] = "utf-8"
             environment()["PYTHONUTF8"] = "1"
         }.start()
+        started(p)
         try {
             val code = suspendCancellableCoroutine { cont ->
                 // Cancel kills the process, which ends the read below.
@@ -177,24 +199,32 @@ object Engine {
         p.destroyForcibly()
     }
 
+    /** Better to stop now than at the end. */
+    private fun room(total: Long) {
+        val dir = generateSequence(Settings.saveDir) { it.parentFile }.firstOrNull { it.isDirectory } ?: return
+        if (total > 0 && minOf(dir.usableSpace, Paths.work.usableSpace) < total) throw SaveException("남은 공간이 부족합니다 (${total / 1_000_000}MB 필요)")
+    }
+
     /** All of [files] or none: a copy that broke off must not look like a video. */
-    private fun store(files: List<File>, dir: File, had: List<File>): List<File> {
+    private fun store(files: List<Ready>, dir: File, had: List<File>): List<File> {
         val done = mutableListOf<File>()
         val all = mutableListOf<File>()
         val part = File(dir, ".magpie-${Paths.runName()}.part")
         try {
             dir.mkdirs()
-            for (f in files) {
+            for (r in files) {
+                val f = r.file
+                val to = if (r.folder.isEmpty()) dir else File(dir, r.folder).apply { mkdirs() }
                 val same = had.firstOrNull { it.isFile && it.length() == f.length() && Updates.sha256(it) == Updates.sha256(f) }
                 if (same != null) { all += same; continue }
                 f.copyTo(part)
                 // Two downloads may finish with the same name at the same moment.
-                synchronized(this) { done += unique(dir, f.name).also { Files.move(part.toPath(), it.toPath()); all += it } }
+                synchronized(this) { done += unique(to, r.name).also { Files.move(part.toPath(), it.toPath()); all += it } }
                 f.delete()
             }
             return all
         } catch (e: IOException) {
-            val full = dir.isDirectory && dir.usableSpace < files.sumOf { it.length() }
+            val full = dir.isDirectory && dir.usableSpace < files.sumOf { it.file.length() }
             part.delete()
             done.forEach { it.delete() }
             throw SaveException(if (full) "저장 폴더에 남은 공간이 부족합니다" else "저장 폴더에 쓰지 못했습니다: ${e.message}")

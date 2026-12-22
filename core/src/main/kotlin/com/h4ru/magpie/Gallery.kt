@@ -13,8 +13,9 @@ object Gallery {
         if (ok) !Photos.inPages(url) || linked != null else TweetParser.tweetId(url) == null && "DRM" !in output
 
     /** A link can also be a whole account, so there is a limit. */
-    fun options(dir: String, photosOnly: Boolean, cookies: String?): List<String> = buildList {
+    fun options(dir: String, photosOnly: Boolean, cookies: String?, rate: Int = 0): List<String> = buildList {
         addAll(listOf("--config-ignore", "--no-input", "--no-mtime", "--no-colors", "--range", "1-100", "-D", dir, "-f", "{category}_{num|page|id}_{filename[:60]}.{extension}"))
+        if (rate > 0) { add("--limit-rate"); add("${rate}k") }
         if (photosOnly) { add("--filter"); add(PHOTO) }
         if (cookies != null) { add("--cookies"); add(cookies) }
     }

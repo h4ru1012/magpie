@@ -3,11 +3,45 @@ package com.h4ru.magpie
 import java.io.File
 
 /** Left by a download that broke off: pieces, notes on them, and picture or sound that was not joined yet. */
+/** What a stopped recording left in [dir]. */
+fun recordings(dir: File): List<File> = dir.listFiles().orEmpty().filter { it.name.endsWith(".part") && it.length() > 0 }.sortedBy { it.name }
+
 private val UNFINISHED = Regex(""".*(\.part|\.ytdl|\.part-Frag.*|_\d{5}\.(f.+|temp)\.\w+)""")
 
 /** The whole files in [dir]. After a failure yt-dlp leaves others there too. */
 fun finished(dir: File): List<File> =
     dir.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !UNFINISHED.matches(it.name) }.sortedBy { it.name }
+
+open class DownloadException(message: String) : Exception(message)
+
+/** The files came but could not be saved. Asking the site again does not help. */
+class SaveException(message: String) : DownloadException(message)
+
+enum class Kind(val label: String) { VIDEO("영상"), PHOTO("사진"), SOUND("소리"), TEXT("글") }
+
+private val PHOTOS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "bmp")
+
+fun kindOf(name: String): Kind = name.substringAfterLast('.', "").lowercase().let { if (it in PHOTOS) Kind.PHOTO else if (it in SOUND) Kind.SOUND else if (it == "txt") Kind.TEXT else Kind.VIDEO }
+
+/** A file to be saved as [name] in [folder], which is below the save folder and may be empty. */
+class Ready(val file: File, val name: String, val folder: String)
+
+private val NUMBER = Regex(""".*_(\d{5})\.\w+""")
+
+/**
+ * Names and places for [files]. [infos] has what yt-dlp told by file number, [other] is for the rest.
+ * The post's words are written next to the files in [work] when they are wanted.
+ */
+fun ready(files: List<File>, infos: Map<String, Info>, other: Info, want: Want, work: File): List<Ready> {
+    fun info(f: File) = NUMBER.matchEntire(f.name)?.groupValues?.get(1)?.let(infos::get) ?: infos.values.firstOrNull() ?: other
+    val out = files.map { f -> info(f).let { Ready(f, it.fileName(f.name, want.naming), it.folder(want.folders)) } }
+    if (!want.text) return out
+    return out + out.groupBy { info(it.file) }.entries.mapIndexedNotNull { i, (info, own) ->
+        val text = info.asText()
+        if (info.title.isBlank() && info.text.isBlank()) return@mapIndexedNotNull null
+        Ready(File(work, "about$i.txt").apply { writeText(text) }, own[0].name.substringBeforeLast('.') + ".txt", own[0].folder)
+    }
+}
 
 private val SOUND = setOf("m4a", "mp3", "opus", "ogg", "aac", "flac", "wav", "wma", "mka")
 

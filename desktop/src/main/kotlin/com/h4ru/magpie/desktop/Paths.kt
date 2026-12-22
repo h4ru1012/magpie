@@ -122,19 +122,8 @@ object Settings {
         get() = props.getProperty("saveDir")?.let(::File) ?: Paths.defaultSaveDir
         set(v) { props.setProperty("saveDir", v.path); save() }
 
-    var best: Boolean
-        get() = props.getProperty("best") == "true"
-        set(v) { props.setProperty("best", v.toString()); save() }
-
-    /** Keep only the sound of what is added from now on. */
-    var sound: Boolean
-        get() = props.getProperty("sound") == "true"
-        set(v) { props.setProperty("sound", v.toString()); save() }
-
-    /** Download links as soon as they are copied anywhere. */
-    var clip: Boolean
-        get() = props.getProperty("clip") == "true"
-        set(v) { props.setProperty("clip", v.toString()); save() }
+    fun get(key: String): String? = props.getProperty(key)
+    fun put(key: String, value: String) { props.setProperty(key, value); save() }
 
     /** Let yt-dlp read Firefox's logins for sites not logged in here. */
     var firefox: Boolean

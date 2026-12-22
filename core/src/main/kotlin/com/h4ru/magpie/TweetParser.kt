@@ -36,7 +36,13 @@ object TweetParser {
         return LINK.matchAt(link, 0)?.groupValues?.get(1)
     }
 
-    fun parse(body: String, tweetId: String): ParseResult {
+    /** The day of a tweet: its number holds the time. */
+    fun date(tweetId: String): String = tweetId.toLongOrNull()?.takeIf { it > 1L shl 40 }?.let {
+        java.time.Instant.ofEpochMilli((it shr 22) + 1288834974657L).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE).take(8)
+    }.orEmpty()
+
+    /** [height]: the most lines wanted, null for the best there is. */
+    fun parse(body: String, tweetId: String, height: Int? = null): ParseResult {
         val root = try { JSONObject(body) } catch (_: Exception) { return ParseResult.NotHere }
 
         val tweets = mutableListOf<JSONObject>()
@@ -47,7 +53,7 @@ object TweetParser {
             walk(tweet) { if (it.optJSONObject("video_info")?.has("variants") == true || isPhoto(it)) media += it }
             // A quoted tweet sits inside this one. Use its media only if this tweet has none.
             val used = media.filter { "/status/$tweetId/" in it.optString("expanded_url") }.ifEmpty { media }
-            val videos = used.filter { !isPhoto(it) }.mapNotNull(::toVideo).distinctBy { it.mediaId }
+            val videos = used.filter { !isPhoto(it) }.mapNotNull { toVideo(it, height) }.distinctBy { it.mediaId }
             val photos = used.filter(::isPhoto).map { original(it.getString("media_url_https")) }.distinct()
             if (videos.isNotEmpty() || photos.isNotEmpty()) {
                 return ParseResult.Found(firstString(tweet, "screen_name"), firstString(tweet, "full_text"), videos, photos)
@@ -79,13 +85,17 @@ object TweetParser {
     /** The size that was uploaded; without this X hands out a smaller one. */
     private fun original(url: String) = url.substringBeforeLast('.') + "?format=" + url.substringAfterLast('.') + "&name=orig"
 
-    private fun toVideo(media: JSONObject): Video? {
+    private val SIZE = Regex("""/(\d+)x(\d+)/""")
+
+    private fun toVideo(media: JSONObject, height: Int?): Video? {
         val info = media.getJSONObject("video_info")
         val variants = info.optJSONArray("variants") ?: return null
         val best = (0 until variants.length())
             .mapNotNull { variants.optJSONObject(it) }
             .filter { it.optString("content_type") == "video/mp4" && it.optString("url").startsWith("https://") }
-            .maxByOrNull { it.optInt("bitrate", 0) } ?: return null
+            .sortedByDescending { it.optInt("bitrate", 0) }
+            // An upright video's lines are counted across, as yt-dlp and everybody does.
+            .let { all -> all.firstOrNull { v -> height == null || SIZE.find(v.getString("url"))?.destructured?.let { (w, h) -> minOf(w.toInt(), h.toInt()) <= height } ?: true } ?: all.lastOrNull() } ?: return null
         return Video(
             mediaId = media.optString("id_str").ifEmpty { best.getString("url") },
             url = best.getString("url"),

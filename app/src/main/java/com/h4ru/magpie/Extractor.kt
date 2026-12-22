@@ -24,7 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
-class ExtractException(message: String) : Exception(message)
+typealias ExtractException = DownloadException
 
 /**
  * Opens the tweet in a WebView kept behind the app's own screen and reads the JSON
@@ -53,19 +53,19 @@ class Extractor(private val app: Context) {
         host?.addView(web, 0, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    suspend fun extract(tweetId: String): ParseResult.Found = mutex.withLock {
+    suspend fun extract(tweetId: String, height: Int?): ParseResult.Found = mutex.withLock {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
         ) throw ExtractException("Android System WebView를 업데이트해 주세요")
 
-        coroutineScope { run(tweetId, this) }
+        coroutineScope { run(tweetId, height, this) }
     }
 
-    private suspend fun run(tweetId: String, scope: CoroutineScope): ParseResult.Found {
+    private suspend fun run(tweetId: String, height: Int?, scope: CoroutineScope): ParseResult.Found {
         val done = CompletableDeferred<ParseResult>()
         val web = open(done) { body ->
             scope.launch {
-                when (val r = withContext(Dispatchers.Default) { TweetParser.parse(body, tweetId) }) {
+                when (val r = withContext(Dispatchers.Default) { TweetParser.parse(body, tweetId, height) }) {
                     is ParseResult.Found -> done.complete(r)
                     ParseResult.NotHere -> Unit
                     // The page asks twice (tweet, then thread). Give the other answer a chance.

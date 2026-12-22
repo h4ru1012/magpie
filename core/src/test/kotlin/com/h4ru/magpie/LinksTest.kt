@@ -61,6 +61,19 @@ class LinksTest {
         assertEquals(emptyList<String>(), Links.list("없음"))
     }
 
+    @Test fun samePost() {
+        fun same(vararg l: String) = assertEquals(l.toList().toString(), 1, l.map(Links::key).distinct().size)
+        same("https://youtu.be/jNQXAC9IVRw?si=abc", "https://www.youtube.com/watch?v=jNQXAC9IVRw&t=3s", "https://m.youtube.com/watch?app=desktop&v=jNQXAC9IVRw", "https://youtube.com/shorts/jNQXAC9IVRw")
+        same("https://x.com/a/status/123?s=20", "https://fxtwitter.com/b/status/123")
+        same("https://www.instagram.com/p/AbC/?igsh=1", "https://instagram.com/p/AbC")
+        assertFalse(Links.key("https://a.com/v?id=1") == Links.key("https://a.com/v?id=2"))
+    }
+
+    @Test fun wholeAccounts() {
+        for (l in listOf("https://www.youtube.com/@NASA", "https://youtube.com/@NASA/videos", "https://www.youtube.com/playlist?list=PL1", "https://www.tiktok.com/@a?lang=ko")) assertTrue(l, Links.isList(l))
+        for (l in listOf("https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PL1", "https://www.youtube.com/@NASA/live", "https://www.tiktok.com/@a/video/1", "https://youtu.be/jNQXAC9IVRw")) assertFalse(l, Links.isList(l))
+    }
+
     @Test fun sharedNames() {
         for (s in listOf("pe.kr", "blogspot.com", "co.kr", "c.kawasaki.jp")) assertTrue(s, Links.shared(s))
         for (s in listOf("a.pe.kr", "naver.com", "city.kawasaki.jp")) assertFalse(s, Links.shared(s))

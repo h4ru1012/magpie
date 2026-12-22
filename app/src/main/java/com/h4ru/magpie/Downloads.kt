@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -26,16 +27,21 @@ class Downloads(context: Context) {
     fun name(tweetId: String, author: String?, index: Int): String =
         listOf(author ?: "x", tweetId, "${index + 1}").joinToString("_").replace(Regex("[^A-Za-z0-9_-]"), "_") + ".mp4"
 
-    suspend fun save(name: String, video: Video, onProgress: (Float) -> Unit): Uri =
-        store(name, "video/mp4") { fetch(video.url, it, onProgress) }
+    suspend fun save(name: String, folder: String, video: Video, onProgress: (Float) -> Unit): Uri =
+        store(name, "video/mp4", folder) { fetch(video.url, it, onProgress) }
 
-    suspend fun savePhoto(name: String, url: String): Uri {
-        val type = url.substringAfter("format=", "jpg").substringBefore('&')
-        return store(name.removeSuffix(".mp4") + ".$type", if (type == "jpg") "image/jpeg" else "image/$type") { fetch(url, it) {} }
+    suspend fun savePhoto(name: String, folder: String, url: String): Uri {
+        val type = photoType(url)
+        return store(name.removeSuffix(".mp4") + ".$type", if (type == "jpg") "image/jpeg" else "image/$type", folder) { fetch(url, it) {} }
     }
 
-    suspend fun save(local: LocalFile): Uri =
-        store(local.file.name, local.mime) { out -> local.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
+    fun photoType(url: String) = url.substringAfter("format=", "jpg").substringBefore('&')
+
+    /** Into a file of the app, to be looked at before it is saved. */
+    suspend fun fetch(url: String, to: File, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) { FileOutputStream(to).use { fetch(url, it, onProgress) } }
+
+    suspend fun save(ready: Ready): Uri =
+        store(ready.name, mime(ready.name) ?: "application/octet-stream", ready.folder) { out -> ready.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
 
     /** Whether [uri] was saved from the same bytes. */
     suspend fun same(uri: Uri, file: File): Boolean = withContext(Dispatchers.IO) {
@@ -55,25 +61,26 @@ class Downloads(context: Context) {
      * Android gives two unfinished files of one name that start in the same second the same place, so
      * the second would overwrite the first. Names in use here are therefore numbered.
      */
-    private suspend fun store(name: String, mime: String, write: suspend (FileOutputStream) -> Unit): Uri {
+    private suspend fun store(name: String, mime: String, folder: String, write: suspend (FileOutputStream) -> Unit): Uri {
         val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
         val free = synchronized(saving) {
             generateSequence(1) { it + 1 }.map { if (it == 1) name else "${name.substring(0, dot)}_$it${name.substring(dot)}" }.first(saving::add)
         }
-        try { return write(free, mime, write) } finally { synchronized(saving) { saving -= free } }
+        try { return write(free, mime, folder, write) } finally { synchronized(saving) { saving -= free } }
     }
 
-    private suspend fun write(name: String, mime: String, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
+    private suspend fun write(name: String, mime: String, sub: String, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
         val (folder, collection) = when (mime.substringBefore('/')) {
             "audio" -> Environment.DIRECTORY_MUSIC to MediaStore.Audio.Media.getContentUri(volume)
             "image" -> Environment.DIRECTORY_PICTURES to MediaStore.Images.Media.getContentUri(volume)
+            "text" -> Environment.DIRECTORY_DOCUMENTS to MediaStore.Files.getContentUri(volume)
             else -> Environment.DIRECTORY_MOVIES to MediaStore.Video.Media.getContentUri(volume)
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/Magpie")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/Magpie" + if (sub.isEmpty()) "" else "/$sub")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values) ?: throw IOException("저장 공간에 파일을 만들 수 없습니다")
@@ -135,5 +142,15 @@ class Downloads(context: Context) {
         }
     }
 
-    private companion object { const val MAX_FAILURES = 6 }
+    companion object {
+        private const val MAX_FAILURES = 6
+
+        /** Null for what is neither picture, sound, film nor text. */
+        fun mime(name: String): String? = when (val ext = name.substringAfterLast('.', "").lowercase()) {
+            "mkv" -> "video/x-matroska"
+            "opus" -> "audio/ogg"
+            "m4a" -> "audio/mp4"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        }?.takeIf { m -> listOf("video/", "audio/", "image/", "text/plain").any(m::startsWith) }
+    }
 }

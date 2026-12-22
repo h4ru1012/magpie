@@ -35,6 +35,31 @@ object Links {
         return if (URL.replace(text, "").none(Char::isLetter)) all else all.take(1)
     }
 
+    private val YOUTUBE = Regex("""(?:youtu\.be/|youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/))([\w-]{11})""", RegexOption.IGNORE_CASE)
+    private val TRACKING = Regex("""(utm_\w+|si|igsh|igshid|fbclid|gclid|feature|ref|ref_src|share_id|is_from_webapp|sender_device)""")
+
+    /** The same for two links to one post, however they were shared. */
+    fun key(url: String): String {
+        TweetParser.tweetId(url)?.let { return "x:$it" }
+        YOUTUBE.find(url)?.let { return "youtube:${it.groupValues[1]}" }
+        val host = host(url)?.removePrefix("www.")?.removePrefix("m.")?.removePrefix("old.") ?: return url
+        val rest = url.substringAfter("://").dropWhile { it !in "/?#" }.substringBefore('#')
+        val query = rest.substringAfter('?', "").split('&').filter { it.isNotEmpty() && !TRACKING.matches(it.substringBefore('=')) }.sorted()
+        return host + rest.substringBefore('?').trimEnd('/') + if (query.isEmpty()) "" else "?" + query.joinToString("&")
+    }
+
+    private val LISTS = listOf(
+        Regex("""youtube\.com/playlist\?.*""", RegexOption.IGNORE_CASE),
+        Regex("""youtube\.com/(@[^/?#]+|channel/[^/?#]+|c/[^/?#]+|user/[^/?#]+)(/(videos|shorts|streams|featured|playlists)?)?([?#].*)?""", RegexOption.IGNORE_CASE),
+        Regex("""tiktok\.com/@[^/?#]+/?([?#].*)?""", RegexOption.IGNORE_CASE),
+        Regex("""vimeo\.com/(showcase|channels|album)/[^/?#]+/?([?#].*)?""", RegexOption.IGNORE_CASE),
+        Regex("""soundcloud\.com/[^/?#]+(/(tracks|sets/[^/?#]+|albums|sets))?/?([?#].*)?""", RegexOption.IGNORE_CASE),
+        Regex("""twitch\.tv/[^/?#]+/(videos|clips)([?#].*)?""", RegexOption.IGNORE_CASE),
+    )
+
+    /** Whether [url] is known to be a whole account or playlist and not one post. */
+    fun isList(url: String): Boolean = url.substringAfter("://").removePrefix("www.").removePrefix("m.").let { u -> LISTS.any { it.matches(u) } }
+
     /** Without the punctuation of the sentence around it. A bracket that was opened inside the link belongs to it. */
     private fun bare(link: String): String {
         var l = link
