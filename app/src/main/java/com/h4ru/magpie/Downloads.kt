@@ -36,7 +36,21 @@ class Downloads(context: Context) {
     suspend fun save(local: LocalFile): Uri =
         store(local.file.name, local.mime) { out -> local.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
 
-    private suspend fun store(name: String, mime: String, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
+    private val saving = mutableSetOf<String>()
+
+    /**
+     * Android gives two unfinished files of one name that start in the same second the same place, so
+     * the second would overwrite the first. Names in use here are therefore numbered.
+     */
+    private suspend fun store(name: String, mime: String, write: suspend (FileOutputStream) -> Unit): Uri {
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        val free = synchronized(saving) {
+            generateSequence(1) { it + 1 }.map { if (it == 1) name else "${name.substring(0, dot)}_$it${name.substring(dot)}" }.first(saving::add)
+        }
+        try { return write(free, mime, write) } finally { synchronized(saving) { saving -= free } }
+    }
+
+    private suspend fun write(name: String, mime: String, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
         val (folder, collection) = when (mime.substringBefore('/')) {
             "audio" -> Environment.DIRECTORY_MUSIC to MediaStore.Audio.Media.getContentUri(volume)
