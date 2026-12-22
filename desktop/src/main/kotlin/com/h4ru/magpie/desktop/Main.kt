@@ -51,6 +51,7 @@ import com.h4ru.magpie.ui.SettingTitle
 import com.h4ru.magpie.ui.SiteField
 import com.h4ru.magpie.ui.Status
 import com.h4ru.magpie.ui.UpdateBanner
+import com.h4ru.magpie.ui.rememberListState
 import com.h4ru.magpie.ui.sizeText
 import java.awt.Desktop
 import java.awt.Toolkit
@@ -182,7 +183,7 @@ fun Screen() {
             UpdateBanner("새 버전 ${r.version} 준비됨" + if (r.notes.isEmpty()) "" else ": ${r.notes}", "다시 시작해서 업데이트", Work.items.none { it.running }) { Updater.restart() }
         }
         if (Work.items.isEmpty()) EmptyHint(Modifier.weight(1f), "붙여넣기 버튼을 누르면 바로 받습니다")
-        else LazyColumn(Modifier.weight(1f).fillMaxWidth()) { items(Work.items, key = { System.identityHashCode(it) }) { ItemRow(it) } }
+        else LazyColumn(Modifier.weight(1f).fillMaxWidth(), rememberListState(Work.items.firstOrNull())) { items(Work.items, key = { System.identityHashCode(it) }) { ItemRow(it) } }
         val p = LocalPalette.current
         engine?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.muted, fontSize = 12.sp) }
         message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.bad, fontSize = 13.sp) }

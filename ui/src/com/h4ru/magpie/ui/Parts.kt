@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,6 +158,14 @@ fun LinkBar(value: String, onChange: (String) -> Unit, pasteLabel: String, onPas
             Box(contentAlignment = Alignment.Center) { Icon(Icons.Down, "받기", Modifier.size(22.dp)) }
         }
     }
+}
+
+/** Shows [newest], the first item, when it changes. By itself a keyed list stays at the item it showed and hides new ones above. */
+@Composable
+fun rememberListState(newest: Any?): LazyListState {
+    val state = rememberLazyListState()
+    LaunchedEffect(newest) { state.scrollToItem(0) }
+    return state
 }
 
 enum class Status { Busy, Failed, Done }

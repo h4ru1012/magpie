@@ -7,7 +7,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -19,9 +23,20 @@ class GalleryRunner(private val app: Context) {
     private val packages = File(app.noBackupFilesDir, "gallery-dl")
     private val python = File(app.noBackupFilesDir, "youtubedl-android/packages/python/usr")
 
+    private val setup = Mutex()
+    private var running = 0
+
     /** Returns all output. The caller has prepared yt-dlp, which unpacks Python. */
     suspend fun run(arguments: List<String>, line: (String) -> Unit): String {
-        runInterruptible(Dispatchers.IO) { prepare() }
+        // One at a time, and never replacing the packages another run is using.
+        setup.withLock {
+            if (running == 0) runInterruptible(Dispatchers.IO) { prepare() }
+            running++
+        }
+        try { return start(arguments, line) } finally { withContext(NonCancellable) { setup.withLock { running-- } } }
+    }
+
+    private suspend fun start(arguments: List<String>, line: (String) -> Unit): String {
         val p = ProcessBuilder(listOf(File(app.applicationInfo.nativeLibraryDir, "libpython.so").path, "-m", "gallery_dl") + arguments)
             .redirectErrorStream(true).directory(app.cacheDir).apply {
                 environment().putAll(mapOf(

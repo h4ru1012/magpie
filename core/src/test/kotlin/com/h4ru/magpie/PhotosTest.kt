@@ -62,5 +62,14 @@ class PhotosTest {
         assertEquals("cda.pl", Links.domain("www.cda.pl"))
         assertEquals("nhl.ru", Links.domain("m.nhl.ru"))
         assertEquals("site.co.kr", Links.domain("www.site.co.kr"))
+        // Different owners: a login at one must not reach the other.
+        assertEquals("shop.pe.kr", Links.domain("www.shop.pe.kr"))
+        assertEquals("a.me.uk", Links.domain("x.a.me.uk"))
+        assertEquals("me.github.io", Links.domain("me.github.io"))
+        assertEquals("pe.kr", Links.domain("pe.kr"))
+        assertEquals("city.kawasaki.jp", Links.domain("www.city.kawasaki.jp"))
+        assertEquals("b.c.kawasaki.jp", Links.domain("a.b.c.kawasaki.jp"))
+        assertEquals("127.0.0.1", Links.domain("127.0.0.1"))
+        assertEquals("localhost", Links.domain("localhost"))
     }
 }

@@ -5,6 +5,7 @@ import com.h4ru.magpie.Pages
 import com.h4ru.magpie.Photos
 import com.h4ru.magpie.TweetParser
 import com.h4ru.magpie.Ytdlp
+import com.h4ru.magpie.withoutCopies
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -83,12 +84,15 @@ object Engine {
                 }
             }
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
-            // Photos: always try gallery-dl after yt-dlp (photos-only when video came through).
-            if (photos.isEmpty() && (ok || Gallery.after(output, url))) {
-                val why = gallery(url, ok, cookies, work, listener, login?.label)
+            // Photos-only when video came through.
+            if (photos.isEmpty() && Gallery.after(ok, output, url)) {
+                val why = try { gallery(url, ok, cookies, work, listener, login?.label) } catch (e: IOException) {
+                    if (!ok) throw e
+                    null // the video is here and must not be lost over this
+                }
                 if (!ok && work.listFiles().isNullOrEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
             } else if (!ok) throw DownloadException(Ytdlp.explain(output, url, login?.label))
-            val made = dedup(work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }).sortedBy { it.name }
+            val made = withoutCopies(work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }.sortedBy { it.name })
             if (made.isEmpty()) throw DownloadException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
             val dir = Settings.saveDir.apply { mkdirs() }
@@ -147,21 +151,6 @@ object Engine {
         if (!p.isAlive) return
         p.descendants().forEach { it.destroyForcibly() }
         p.destroyForcibly()
-    }
-
-    private fun dedup(files: List<File>): List<File> {
-        val seen = mutableMapOf<Long, MutableList<File>>()
-        for (f in files) seen.getOrPut(f.length()) { mutableListOf() }.add(f)
-        val keep = mutableSetOf<File>()
-        for ((_, group) in seen) {
-            if (group.size == 1) { keep += group[0]; continue }
-            val unique = mutableListOf<ByteArray>()
-            for (f in group) {
-                val head = f.inputStream().use { it.readNBytes(8192) }
-                if (unique.none { it.contentEquals(head) }) { keep += f; unique += head } else f.delete()
-            }
-        }
-        return files.filter { it in keep }
     }
 
     private fun unique(dir: File, name: String): File {

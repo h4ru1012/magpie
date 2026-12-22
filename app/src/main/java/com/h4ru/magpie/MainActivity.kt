@@ -53,6 +53,7 @@ import com.h4ru.magpie.ui.SettingTitle
 import com.h4ru.magpie.ui.SiteField
 import com.h4ru.magpie.ui.Status
 import com.h4ru.magpie.ui.UpdateBanner
+import com.h4ru.magpie.ui.rememberListState
 import com.h4ru.magpie.ui.sizeText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -138,7 +139,7 @@ class MainActivity : ComponentActivity() {
                 UpdateBanner(text, "업데이트", !Updater.busy && work.items.none { it.busy }) { Updater.install(this@MainActivity) }
             }
             if (work.items.isEmpty()) EmptyHint(Modifier.weight(1f), "다른 앱에서 공유해도 됩니다")
-            else LazyColumn(Modifier.weight(1f).fillMaxWidth()) { items(work.items, key = { System.identityHashCode(it) }) { ItemRow(it) } }
+            else LazyColumn(Modifier.weight(1f).fillMaxWidth(), rememberListState(work.items.firstOrNull())) { items(work.items, key = { System.identityHashCode(it) }) { ItemRow(it) } }
             LinkBar(url, { url = it }, "붙여넣기", {
                 val clip = getSystemService(ClipboardManager::class.java).primaryClip
                 url = clip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()

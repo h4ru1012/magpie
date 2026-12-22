@@ -2,15 +2,16 @@ package com.h4ru.magpie.desktop
 
 import java.io.File
 import java.io.InputStream
+import java.net.HttpURLConnection
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,7 +25,7 @@ import org.tukaani.xz.XZInputStream
  */
 object Tools {
     private val lock = Mutex()
-    private val http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build()
+    private val galleryLock = Mutex() // its own: a slow server there must not hold up other downloads
     private const val DAY_MS = 86_400_000L
 
     private val exe = if (Paths.windows) ".exe" else ""
@@ -99,7 +100,7 @@ object Tools {
     val gallerydl = File(Paths.tools, "gallery-dl$exe")
 
     /** gallery-dl, for photo posts. Fetched when first needed. False where there is no build of it (Linux on ARM). */
-    suspend fun ensureGallery(status: (String, Float?) -> Unit): Boolean = lock.withLock {
+    suspend fun ensureGallery(status: (String, Float?) -> Unit): Boolean = galleryLock.withLock {
         withContext(Dispatchers.IO) {
             if (Paths.arm) return@withContext false
             val fresh = System.currentTimeMillis() - Settings.galleryChecked < 7 * DAY_MS
@@ -119,17 +120,28 @@ object Tools {
                     Settings.galleryVersion = latest
                 }
                 Settings.galleryChecked = System.currentTimeMillis()
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 System.err.println("gallery-dl: ${e.message}")
+                // The one already here still works: ask again tomorrow and not at every download.
+                if (gallerydl.isFile) Settings.galleryChecked = System.currentTimeMillis() - 6 * DAY_MS
             }
             gallerydl.isFile
         }
     }
 
     private fun text(url: String): String {
-        val r = http.send(HttpRequest.newBuilder(URI(url)).build(), HttpResponse.BodyHandlers.ofString())
-        check(r.statusCode() == 200) { "HTTP ${r.statusCode()}" }
-        return r.body()
+        val c = open(url)
+        try {
+            check(c.responseCode == 200) { "HTTP ${c.responseCode}" }
+            return c.inputStream.use { String(it.readAllBytes()) }
+        } finally { c.disconnect() }
+    }
+
+    /** Gives up on a server that stays silent; java.net.http would wait for the body forever. */
+    private fun open(url: String) = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+        connectTimeout = 15_000
+        readTimeout = 30_000
+        setRequestProperty("User-Agent", "Magpie")
     }
 
     fun version(): String? = runCatching {
@@ -148,18 +160,19 @@ object Tools {
     private fun onPath(name: String) = System.getenv("PATH").orEmpty().split(File.pathSeparatorChar)
         .any { File(it, name).canExecute() }
 
-    private fun fetch(url: String, label: String, status: (String, Float?) -> Unit, use: (InputStream) -> Unit) {
+    private suspend fun fetch(url: String, label: String, status: (String, Float?) -> Unit, use: (InputStream) -> Unit) {
         status(label, null)
-        val part = File(Paths.tools, "download.part")
-        val res = http.send(HttpRequest.newBuilder(URI(url)).build(), HttpResponse.BodyHandlers.ofInputStream())
-        if (res.statusCode() != 200) throw IllegalStateException("$label 실패 (${res.statusCode()})")
-        val total = res.headers().firstValueAsLong("content-length").orElse(-1)
-        res.body().use { input ->
+        val part = File(Paths.tools, url.substringAfterLast('/') + ".part")
+        val c = open(url)
+        if (c.responseCode != 200) throw IllegalStateException("$label 실패 (${c.responseCode})")
+        val total = c.contentLengthLong
+        var done = 0L
+        c.inputStream.use { input ->
             part.outputStream().use { out ->
                 val buf = ByteArray(1 shl 16)
-                var done = 0L
                 var shown = -1
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val n = input.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
@@ -172,6 +185,7 @@ object Tools {
             }
         }
         try {
+            check(total < 0 || done == total) { "$label: 연결이 끊겼습니다" }
             status("$label (푸는 중)", null)
             part.inputStream().buffered().use(use)
         } finally {

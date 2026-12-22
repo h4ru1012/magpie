@@ -41,6 +41,6 @@ JDK 21, Android SDK, Rust가 필요합니다.
 
 [GPL-3.0](LICENSE). Copyright © 2026 h4ru
 
-쓰는 것: [yt-dlp](https://github.com/yt-dlp/yt-dlp), [youtubedl-android](https://github.com/JunkFood02/youtubedl-android) (GPL-3.0, 안드로이드판에 포함), [gallery-dl](https://codeberg.org/mikf/gallery-dl) (GPL-2.0, 별도 프로그램으로 실행), [FFmpeg](https://ffmpeg.org), [QuickJS-ng](https://github.com/quickjs-ng/quickjs), [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform), [egui](https://github.com/emilk/egui). 각각의 라이선스를 따릅니다.
+쓰는 것: [yt-dlp](https://github.com/yt-dlp/yt-dlp), [youtubedl-android](https://github.com/JunkFood02/youtubedl-android) (GPL-3.0, 안드로이드판에 포함), [gallery-dl](https://codeberg.org/mikf/gallery-dl) (GPL-2.0, 별도 프로그램으로 실행), [FFmpeg](https://ffmpeg.org), [QuickJS-ng](https://github.com/quickjs-ng/quickjs), [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform), [egui](https://github.com/emilk/egui). [Public Suffix List](https://publicsuffix.org) (MPL-2.0). 각각의 라이선스를 따릅니다.
 
 받을 권리가 있는 영상에만 쓰고, 각 사이트의 약관과 저작권을 지켜 주세요.

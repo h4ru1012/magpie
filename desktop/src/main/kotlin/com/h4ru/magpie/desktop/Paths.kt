@@ -70,7 +70,7 @@ object Settings {
     private val file = File(Paths.data, "settings.properties")
     private val props = Properties().apply { if (file.isFile) file.inputStream().use(::load) }
 
-    private fun save() { Paths.data.mkdirs(); file.outputStream().use { props.store(it, null) } }
+    @Synchronized private fun save() { Paths.data.mkdirs(); file.outputStream().use { props.store(it, null) } }
 
     var saveDir: File
         get() = props.getProperty("saveDir")?.let(::File) ?: Paths.defaultSaveDir
