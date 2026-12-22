@@ -7,22 +7,17 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 
 /** Does no work itself. It keeps the process running while the user goes back to X. */
 class KeepAliveService : Service() {
-    private val handler = Handler(Looper.getMainLooper())
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        goForeground()
-        handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({ cycle() }, CYCLE_MS)
+        // Android 15 refuses once the day's six hours in the background are used up. Downloads go on without it.
+        try { goForeground() } catch (_: IllegalStateException) { stopSelf() }
         return START_NOT_STICKY
     }
 
@@ -39,27 +34,11 @@ class KeepAliveService : Service() {
         ServiceCompat.startForeground(this, 1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
-    private fun cycle() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        goForeground()
-        handler.postDelayed({ cycle() }, CYCLE_MS)
-    }
-
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        handler.removeCallbacksAndMessages(null)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        goForeground()
-        handler.postDelayed({ cycle() }, CYCLE_MS)
-    }
-
-    override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-        super.onDestroy()
-    }
+    /** The six hours are over: Android kills the app if the service does not stop now. */
+    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
 
     companion object {
         private const val CHANNEL = "work"
-        private const val CYCLE_MS = 5 * 3600_000L + 50 * 60_000L // 5시간 50분
 
         fun start(context: Context) {
             try { context.startService(Intent(context, KeepAliveService::class.java)) } catch (_: IllegalStateException) { }
