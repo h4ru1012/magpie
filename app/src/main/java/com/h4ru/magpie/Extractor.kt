@@ -54,9 +54,7 @@ class Extractor(private val app: Context) {
     }
 
     suspend fun extract(tweetId: String, height: Int?): ParseResult.Found = mutex.withLock {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) ||
-            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-        ) throw ExtractException("Android System WebView를 업데이트해 주세요")
+        if (!works) throw ExtractException("Android System WebView를 업데이트해 주세요")
 
         coroutineScope { run(tweetId, height, this) }
     }
@@ -133,7 +131,10 @@ class Extractor(private val app: Context) {
         return web
     }
 
-    private companion object {
+    companion object {
+        /** False with an old System WebView. */
+        val works get() = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+
         const val TIMEOUT_MS = 60_000L
         const val GRACE_MS = 3_000L
         val ORIGINS = setOf("https://x.com")

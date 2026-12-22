@@ -157,6 +157,28 @@ class SiteEngine(context: Context) {
         }
     }
 
+    suspend fun prepare() = prepare(object : Listener {
+        override fun state(text: String) {}
+        override fun title(text: String) {}
+        override fun progress(fraction: Float?) {}
+    })
+
+    /** Asks yt-dlp about [url] without downloading. */
+    suspend fun ask(url: String, options: List<String>): String {
+        prepare()
+        val id = UUID.randomUUID().toString()
+        val cookies = File(app.cacheDir, "work/$id.cookies").apply { parentFile!!.mkdirs() }
+        try {
+            val request = YoutubeDLRequest(url)
+            for ((option, argument) in Ytdlp.pairs(options)) if (argument == null) request.addOption(option) else request.addOption(option, argument)
+            writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
+            return try { runInterruptible(Dispatchers.IO) { YoutubeDL.getInstance().execute(request, id, null) }.out } catch (e: YoutubeDLException) { e.message.orEmpty() }
+        } finally {
+            YoutubeDL.getInstance().destroyProcessById(id)
+            cookies.delete()
+        }
+    }
+
     private suspend fun prepare(listener: Listener) = setup.withLock {
         withContext(Dispatchers.IO) {
             if (!ready) {

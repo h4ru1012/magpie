@@ -46,6 +46,25 @@ object Engine {
         return attempt(url, listener, want, had, useLogin = true)
     }
 
+    /** Asks yt-dlp about [url] without downloading. Logins are not used for X. */
+    suspend fun ask(url: String, options: List<String>): String {
+        Tools.ensure { _, _ -> }
+        val jar = File(Paths.work, "${Paths.runName()}.cookies")
+        try {
+            val login = Login.forUrl(url).takeIf { it != Login.X }
+            val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { it.isFile }?.let { Paths.privately(jar, it.readBytes()) }
+            return run(buildList {
+                add(Tools.ytdlp.path); addAll(options); add("--encoding"); add("utf-8")
+                if (Tools.quickjs.isFile) { add("--js-runtimes"); add("quickjs:${Tools.quickjs.path}") }
+                if (cookies != null) { add("--cookies"); add(cookies.path) }
+                add("--"); add(url)
+            }) { true }.second
+        } finally { jar.delete() }
+    }
+
+    /** Moves a file made here into [dir]. */
+    suspend fun keep(file: File, dir: File, name: String): File = withContext(Dispatchers.IO) { store(listOf(Ready(file, name, "")), dir, emptyList()).single() }
+
     private suspend fun attempt(url: String, listener: Listener, want: Want, had: List<File>, useLogin: Boolean, live: Boolean = false): Saved {
         val sound = want.sound
         listener.state(if (sound) "소리 찾는 중" else "영상 찾는 중")

@@ -62,6 +62,9 @@ class Item(val url: String, want: Want) {
     var stop by mutableStateOf<(() -> Unit)?>(null)
     var choice by mutableStateOf<Choice?>(null)
     var job: Job? = null
+    /** What is being made from its files now. */
+    var making by mutableStateOf<String?>(null)
+    var makingJob: Job? = null
 
     val key = Links.key(url)
     val site = Links.host(url)?.let(Links::domain).orEmpty()
@@ -80,6 +83,18 @@ interface Host {
 
     /** Downloads and saves. [Item.files] has those of an earlier try, which are not saved a second time. */
     suspend fun download(item: Item, listener: Listener): Got
+    /** What yt-dlp says with [options] about [url]. */
+    suspend fun ask(url: String, options: List<String>): String
+
+    /** Exit code and output. */
+    suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String>
+    /** A new folder that nobody else uses. */
+    fun workDir(): File
+    /** Gives programs a real file for [file]. */
+    suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T
+    /** Saves something made here next to the item's files. */
+    suspend fun keep(item: Item, file: File, name: String): Kept
+
     fun look(at: String): Kept
     fun exists(file: Kept): Boolean
     /** False when it is still there. */
@@ -137,7 +152,7 @@ class Library(val host: Host) {
     fun offer(text: String, ask: Boolean = prefs.ask): Boolean {
         val links = Links.list(text)
         if (links.isEmpty()) return false
-        if (ask) asking = links else take(links, prefs.want)
+        if (ask || links.size == 1 && Links.isList(links[0])) asking = links else take(links, prefs.want)
         return true
     }
 
@@ -210,7 +225,7 @@ class Library(val host: Host) {
                 item.stop = null
                 save()
                 host.finished(item)
-                if (items.none { it.running }) host.busy(false)
+                if (items.none { it.running || it.making != null }) host.busy(false)
             }
         }
     }
@@ -228,7 +243,7 @@ class Library(val host: Host) {
 
     fun clear() { items.removeAll { !it.running && !it.fav }; save() }
 
-    fun cancelAll() = items.forEach { it.job?.cancel() }
+    fun cancelAll() = items.forEach { it.job?.cancel(); it.makingJob?.cancel() }
 
     fun change(item: Item, change: Item.() -> Unit) { item.change(); save() }
 

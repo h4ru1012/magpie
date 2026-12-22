@@ -54,7 +54,7 @@ class Phone private constructor(private val app: Context) : Host {
     override suspend fun download(item: Item, listener: Listener): Got {
         val tweet = TweetParser.tweetId(item.url)
         // Cutting and sound need ffmpeg, which works with yt-dlp only.
-        return if (tweet != null && !item.sound && !item.want.cut) tweet(item, tweet, listener) else site(item, listener)
+        return if (tweet != null && !item.sound && !item.want.cut && Extractor.works) tweet(item, tweet, listener) else site(item, listener)
     }
 
     private suspend fun tweet(item: Item, id: String, listener: Listener): Got {
@@ -123,6 +123,21 @@ class Phone private constructor(private val app: Context) : Host {
         }
         return Got(got, partial)
     }
+
+    override suspend fun ask(url: String, options: List<String>): String = sites.ask(url, options)
+    override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String> { sites.prepare(); return Ffmpeg.run(app, args, line) }
+    override fun workDir() = File(app.cacheDir, "make/${UUID.randomUUID()}").apply { mkdirs() }
+
+    override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T {
+        val dir = workDir()
+        try {
+            val copy = File(dir, "in." + file.name.substringAfterLast('.', "mp4"))
+            withContext(Dispatchers.IO) { app.contentResolver.openInputStream(Uri.parse(file.at))!!.use { i -> copy.outputStream().use { i.copyTo(it, 256 * 1024) } } }
+            return block(copy.path)
+        } finally { dir.deleteRecursively() }
+    }
+
+    override suspend fun keep(item: Item, file: File, name: String): Kept = look(downloads.save(Ready(file, name, "")).toString())
 
     override fun look(at: String): Kept {
         val (name, bytes) = runCatching {

@@ -58,6 +58,12 @@ object Desk : Host {
         return Got(got.files.map { look(it.path) }, got.partial)
     }
 
+    override suspend fun ask(url: String, options: List<String>): String = Engine.ask(url, options)
+    override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit) = Ffmpeg.run(args, line)
+    override fun workDir() = File(Paths.work, Paths.runName()).apply { mkdirs() }
+    override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T = block(file.at)
+    override suspend fun keep(item: Item, file: File, name: String): Kept = look(Engine.keep(file, File(item.files.first().at).parentFile, name).path)
+
     override fun look(at: String) = File(at).let { Kept(at, it.name, kindOf(it.name), it.length()) }
     override fun exists(file: Kept) = File(file.at).isFile
     override fun delete(file: Kept) = File(file.at).delete()

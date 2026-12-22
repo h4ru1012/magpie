@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.h4ru.magpie.Facts
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.ui.Icons
 import java.io.DataInputStream
@@ -47,22 +48,11 @@ object Ffmpeg {
     /** Exit code and last lines. */
     suspend fun run(args: List<String>, line: (String) -> Unit = {}): Pair<Int, String> = Engine.run(listOf(program, "-hide_banner", "-nostdin", "-y") + args) { line(it); true }
 
-    class Facts(val seconds: Double, val width: Int, val height: Int, val fps: Double, val sound: Boolean)
-
-    private val LENGTH = Regex("""Duration: (\d+):(\d\d):(\d\d\.?\d*)""")
-    private val PICTURE = Regex("""Stream #.*Video: (?!.*attached pic).*?(\d{2,5})x(\d{2,5}).*""")
-    private val FPS = Regex("""([\d.]+) fps""")
-    private val TURNED = Regex("""rotation of -?(90|270)""")
-
     fun facts(file: File): Facts {
         val p = ProcessBuilder(program, "-hide_banner", "-nostdin", "-i", file.path).redirectErrorStream(true).start()
         val text = p.inputStream.bufferedReader().readText()
         p.waitFor(10, TimeUnit.SECONDS)
-        val length = LENGTH.find(text)?.destructured?.let { (h, m, s) -> h.toInt() * 3600 + m.toInt() * 60 + s.toDouble() } ?: 0.0
-        val video = PICTURE.find(text)
-        val (w, h) = video?.destructured?.let { (w, h) -> w.toInt() to h.toInt() } ?: (0 to 0)
-        val turned = TURNED.containsMatchIn(text)
-        return Facts(length, if (turned) h else w, if (turned) w else h, video?.let { FPS.find(it.value) }?.groupValues?.get(1)?.toDoubleOrNull() ?: 30.0, "Audio:" in text)
+        return Facts.read(text)
     }
 }
 

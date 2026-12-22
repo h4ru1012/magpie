@@ -119,7 +119,7 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
         shell.viewing?.let { (item, index) -> Viewer(lib, item, index) { shell.viewing = null } }
     }
 
-    if (lib.asking.isNotEmpty()) WantDialog(lib.prefs.want, lib.asking.size, { lib.asking = emptyList() }) { w -> val l = lib.asking; lib.asking = emptyList(); lib.take(l, w) }
+    if (lib.asking.isNotEmpty()) WantDialog(lib, lib.asking, { lib.asking = emptyList() }) { links, w -> lib.asking = emptyList(); lib.take(links, w) }
     lib.again?.let { (links, want) ->
         Ask("전에 받은 링크입니다", if (links.size == 1) "파일이 아직 있습니다. 하나 더 받을까요?" else "${links.size}개는 전에 받았고 파일이 아직 있습니다. 하나씩 더 받을까요?", "다시 받기", { lib.again = null }) { lib.again = null; lib.add(links, want) }
     }
@@ -188,7 +188,7 @@ private fun ItemRow(lib: Library, shell: Shell, item: Item) {
     val detail = when (status) {
         Status.Busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
         Status.Failed -> item.error.orEmpty()
-        Status.Done -> if (!there) "파일을 옮겼거나 지웠습니다" else listOfNotNull(
+        Status.Done -> item.making ?: if (!there) "파일을 옮겼거나 지웠습니다" else listOfNotNull(
             "★".takeIf { item.fav }, "소리".takeIf { item.sound }, Library.PARTIAL.takeIf { item.partial }, "${item.media.size}개".takeIf { item.media.size > 1 },
             sizeText(item.files.sumOf { it.bytes }), item.tags.joinToString(" ") { "#$it" }.ifEmpty { null },
         ).joinToString(" · ")
@@ -205,6 +205,7 @@ private fun ItemRow(lib: Library, shell: Shell, item: Item) {
 private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean): List<Action> {
     val host = lib.host
     if (item.running) return listOfNotNull(item.stop?.let { Action("멈추고 저장", run = it) })
+    item.making?.let { return listOf(Action("변환 멈추기") { item.makingJob?.cancel() }) }
     return buildList {
         if (item.error != null || item.partial) add(Action(if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { lib.start(item) })
         if (there) add(Action("열기") { view(lib, shell, item) })
@@ -212,6 +213,10 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
         add(Action(if (item.fav) "즐겨찾기 풀기" else "즐겨찾기", more = true) { lib.change(item) { fav = !fav } })
         add(Action("태그", more = true) { shell.dialog = { TagDialog(lib, item) { shell.dialog = null } } })
         if (!item.sound && item.files.any { it.kind == Kind.VIDEO }) add(Action("소리만 받기", more = true) { lib.take(listOf(item.url), item.want.copy(sound = true)) })
+        if (there) com.h4ru.magpie.Convert.To.entries.forEach { to ->
+            val files = item.files.filter { (it.kind == Kind.VIDEO || it.kind == Kind.SOUND && to == com.h4ru.magpie.Convert.To.TRIM) && host.exists(it) }
+            if (files.isNotEmpty()) add(Action(to.label, more = true) { shell.dialog = { ConvertDialog(files, to, { shell.dialog = null }) { f, m -> shell.dialog = null; lib.convert(item, f, m) } } })
+        }
         if (there) item.files.first().let { f -> add(Action("다른 앱으로 열기", more = true) { host.open(f) }) }
         add(Action("원래 글 보기", more = true) { host.browse(item.url) })
         add(Action("링크 복사", more = true) { host.copy(item.url); host.say("링크를 복사했습니다") })
