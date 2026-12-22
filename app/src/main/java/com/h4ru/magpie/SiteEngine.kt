@@ -64,17 +64,20 @@ class SiteEngine(context: Context) {
             var skipped = false // it is on air
             var stopped = false
             var tooBig: Long? = null
-            if (live) listener.recording { stopped = true; YoutubeDL.getInstance().destroyProcessById(id) }
+            var last = "" // what it complained of while recording
+            if (live) listener.recording { stopped = true; quit(id) }
             try {
                 runInterruptible(Dispatchers.IO) {
-                    YoutubeDL.getInstance().execute(request, id) { percent, _, line -> 
+                    // ffmpeg tells how long the recording is where errors go.
+                    YoutubeDL.getInstance().execute(request, id, live) { percent, _, line ->
                         if (pages.take(line)) return@execute
                         if (Ytdlp.onAir(line)) skipped = true
+                        if (live && "ERROR" in line) last = line
                         if (live) Ytdlp.recorded(line)?.let { listener.state("녹화 중 $it"); return@execute }
                         when (val l = Ytdlp.read(line)) {
                             is Ytdlp.Line.About -> infos[l.number] = l.info
                             is Ytdlp.Line.Progress -> {
-                                if (l.total > app.cacheDir.usableSpace) { tooBig = l.total; YoutubeDL.getInstance().destroyProcessById(id) }
+                                if (l.total > app.cacheDir.usableSpace) { tooBig = l.total; quit(id) }
                                 report(line, percent, listener)
                             }
                             else -> report(line, percent, listener)
@@ -83,7 +86,7 @@ class SiteEngine(context: Context) {
                 }
             } catch (e: YoutubeDLException) {
                 Log.w("Magpie", "yt-dlp ${version()}: ${e.message}")
-                error = e.message.orEmpty()
+                error = if (live) last else e.message.orEmpty()
             } catch (e: YoutubeDL.CanceledException) {
                 tooBig?.let { throw SaveException("남은 공간이 부족합니다 (${it / 1_000_000}MB 필요)") }
                 if (!stopped) throw ExtractException("받기를 취소했습니다")
@@ -151,9 +154,18 @@ class SiteEngine(context: Context) {
             store(withContext(Dispatchers.IO) { ready(files, infos, other, want, work) })
             return partial
         } finally {
-            YoutubeDL.getInstance().destroyProcessById(id)
+            quit(id)
             work.deleteRecursively()
             cookies.delete()
+        }
+    }
+
+    /** Ends yt-dlp and the ffmpeg it started, which would go on without it. The folder named [id] is in the command line of both. */
+    private fun quit(id: String) {
+        YoutubeDL.getInstance().destroyProcessById(id)
+        for (p in File("/proc").listFiles().orEmpty()) { // Android shows only the app's own
+            val pid = p.name.toIntOrNull() ?: continue
+            if (runCatching { id in File(p, "cmdline").readText() }.getOrDefault(false)) android.os.Process.killProcess(pid)
         }
     }
 
@@ -174,7 +186,7 @@ class SiteEngine(context: Context) {
             writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
             return try { runInterruptible(Dispatchers.IO) { YoutubeDL.getInstance().execute(request, id, null) }.out } catch (e: YoutubeDLException) { e.message.orEmpty() }
         } finally {
-            YoutubeDL.getInstance().destroyProcessById(id)
+            quit(id)
             cookies.delete()
         }
     }
