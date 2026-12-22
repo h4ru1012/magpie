@@ -22,8 +22,21 @@ object Links {
     private val URL = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
 
     /** Apps share a title and a link in one text, so take the first link out of it. */
-    fun first(text: String): String? =
-        URL.find(text)?.value?.trimEnd('.', ',', ')', ']', '!', '?')?.takeIf { host(it) != null }
+    fun first(text: String): String? = all(text).firstOrNull()
+
+    fun all(text: String): List<String> = URL.findAll(text).map { bare(it.value) }.filter { host(it) != null }.toList()
+
+    /** Without the punctuation of the sentence around it. A bracket that was opened inside the link belongs to it. */
+    private fun bare(link: String): String {
+        var l = link
+        while (l.isNotEmpty()) {
+            val end = l.last()
+            val open = when (end) { ')' -> '('; ']' -> '['; '.', ',', '!', '?' -> null; else -> return l }
+            if (open != null && l.count { it == end } <= l.count { it == open }) return l
+            l = l.dropLast(1)
+        }
+        return l
+    }
 
     private val HOST = Regex("""https?://(?:[^/?#\\@]*@)?(\[[0-9a-f:.]+]|[^/?#\\@:\[\]]+)(?::\d*)?(?:[/?#\\].*)?""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val NAME = Regex("""[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?""")

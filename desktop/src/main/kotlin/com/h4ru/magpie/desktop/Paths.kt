@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.Locale
 import java.util.Properties
+import java.util.UUID
 
 /** Where the app keeps its tools, logins and settings, per operating system. */
 object Paths {
@@ -41,6 +42,23 @@ object Paths {
     }
 
     fun cookieFile(domain: String) = File(cookies, "$domain.txt")
+
+    /** A new name for something only this run uses. It begins with the process number, for [abandoned]. */
+    fun runName() = "${ProcessHandle.current().pid()}-${UUID.randomUUID()}"
+
+    /** Whether the run that made this name has ended. Before 0.6.3 most names had no process number. */
+    fun abandoned(name: String): Boolean {
+        val pid = Regex("""(\d+)-[0-9a-f]{8}-.*""").matchEntire(name)?.groupValues?.get(1)?.toLongOrNull() ?: return true
+        return !ProcessHandle.of(pid).isPresent
+    }
+
+    /** Removes what runs that were killed left behind. Some of it holds logins. */
+    fun removeOld(saveDir: File) {
+        // A day: the number may belong to another program by now, and no download takes that long.
+        work.listFiles().orEmpty().filter { abandoned(it.name) || System.currentTimeMillis() - it.lastModified() > 86_400_000L }.forEach { it.deleteRecursively() }
+        val part = Regex("""\.magpie-([0-9a-f-]{36,})\.part""")
+        saveDir.listFiles().orEmpty().filter { f -> part.matchEntire(f.name)?.let { abandoned(it.groupValues[1]) } == true }.forEach { it.delete() }
+    }
 
     /** Writes a file that other users of the computer cannot read, at no moment. */
     fun privately(file: File, bytes: ByteArray): File {

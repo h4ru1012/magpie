@@ -29,6 +29,11 @@ class YtdlpTest {
         assertTrue(text, text.startsWith("연결이 중간에 끊겼습니다"))
     }
 
+    @Test fun uploaderIsGone() {
+        val out = "ERROR: [youtube] a: Video unavailable. The YouTube account associated with this video has been terminated."
+        assertEquals("삭제됐거나 볼 수 없는 영상입니다", Ytdlp.explain(out, "https://youtu.be/a"))
+    }
+
     @Test fun reasonOnTheNextLine() {
         val broken = "ERROR: \r[download] Got error: HTTP Error 503: Service Unavailable. Giving up after 10 retries\n"
         assertEquals("사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요", Ytdlp.explain(broken, "https://a.com/v"))

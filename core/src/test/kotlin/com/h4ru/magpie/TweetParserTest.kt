@@ -24,6 +24,12 @@ class TweetParserTest {
         assertEquals("123", TweetParser.tweetId("https://mobile.twitter.com/a/status/123/video/1"))
         assertEquals("123", TweetParser.tweetId("https://x.com/i/status/123"))
         assertNull(TweetParser.tweetId("https://x.com/home"))
+        assertEquals("123", TweetParser.tweetId("x.com/a/status/123"))
+        assertEquals("123", TweetParser.tweetId("https://fxtwitter.com/a/status/123"))
+        assertEquals("123", TweetParser.tweetId("글 https://t.co/abc https://x.com/a/status/123"))
+        assertNull(TweetParser.tweetId("https://www.fedex.com/track/status/123"))
+        assertNull(TweetParser.tweetId("https://a.com/?u=https://x.com/a/status/123"))
+        assertNull(TweetParser.tweetId("https://youtu.be/abc 출처 https://x.com/a/status/123"))
     }
 
     @Test fun picksBestMp4OfEveryVideo() {

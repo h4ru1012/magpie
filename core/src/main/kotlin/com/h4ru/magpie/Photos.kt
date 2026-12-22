@@ -14,10 +14,8 @@ import org.json.JSONObject
  * sites there is [Gallery].
  */
 object Photos {
-    private val REDDIT = Regex("""reddit\.com/|redd\.it/""", RegexOption.IGNORE_CASE)
-
     /** Whether yt-dlp should show the pages it reads (`--dump-pages`), for [Pages]. */
-    fun inPages(url: String): Boolean = TweetParser.tweetId(url) != null || REDDIT.containsMatchIn(url)
+    fun inPages(url: String): Boolean = TweetParser.tweetId(url) != null || Site.of(url) == Site.REDDIT
 
     fun find(pages: List<String>, url: String): List<String> {
         val tweet = TweetParser.tweetId(url)
@@ -71,18 +69,29 @@ object Photos {
 
     private fun extension(mime: String) = when (mime.substringAfter('/')) { "jpeg", "jpg", "" -> "jpg"; else -> mime.substringAfter('/') }
 
-    /** Saves [urls] into [dir] as `<name>_photo1.jpg` and so on. [goOn] is asked often and may throw to stop. */
-    fun fetch(urls: List<String>, dir: File, name: String, goOn: () -> Unit, progress: (Int) -> Unit): List<File> = urls.mapIndexed { i, url ->
-        progress(i + 1)
+    /**
+     * Saves [urls] into [dir] as `<name>_photo1.jpg` and so on. [goOn] is asked often and may throw to stop.
+     * One that does not come is left out of the result; throws when none came.
+     */
+    fun fetch(urls: List<String>, dir: File, name: String, goOn: () -> Unit, progress: (Int) -> Unit): List<File> {
+        var last: IOException? = null
+        val got = urls.mapIndexedNotNull { i, url ->
+            progress(i + 1)
+            try { patiently(url, dir, "${name}_photo${i + 1}", goOn) } catch (e: IOException) { last = e; null }
+        }
+        if (got.isEmpty()) last?.let { throw IOException("사진을 받지 못했습니다 (${it.message})", it) }
+        return got
+    }
+
+    private fun patiently(url: String, dir: File, name: String, goOn: () -> Unit): File {
         var tries = 0
         while (true) {
             goOn()
-            try { return@mapIndexed one(url, dir, "${name}_photo${i + 1}", goOn) } catch (e: IOException) {
-                if (++tries == 3) throw IOException("사진을 받지 못했습니다 (${e.message})", e)
+            try { return one(url, dir, name, goOn) } catch (e: IOException) {
+                if (++tries == 3) throw e
                 Thread.sleep(tries * 500L)
             }
         }
-        @Suppress("UNREACHABLE_CODE") error("")
     }
 
     private fun one(url: String, dir: File, name: String, goOn: () -> Unit): File {
@@ -97,14 +106,18 @@ object Photos {
             if (!type.startsWith("image/") && !type.startsWith("video/")) throw IOException("사진이 아닌 응답")
             val out = File(dir, "$name.${extension(type)}")
             var done = 0L
-            c.inputStream.use { input ->
-                out.outputStream().use { o ->
-                    val buf = ByteArray(1 shl 16)
-                    while (true) { goOn(); val n = input.read(buf); if (n < 0) break; o.write(buf, 0, n); done += n }
+            var whole = false
+            try {
+                c.inputStream.use { input ->
+                    out.outputStream().use { o ->
+                        val buf = ByteArray(1 shl 16)
+                        while (true) { goOn(); val n = input.read(buf); if (n < 0) break; o.write(buf, 0, n); done += n }
+                    }
                 }
-            }
-            if (c.contentLengthLong > 0 && done != c.contentLengthLong) throw IOException("연결이 끊겼습니다")
-            return out
+                if (c.contentLengthLong > 0 && done != c.contentLengthLong) throw IOException("연결이 끊겼습니다")
+                whole = true
+                return out
+            } finally { if (!whole) out.delete() }
         } finally {
             c.disconnect()
         }

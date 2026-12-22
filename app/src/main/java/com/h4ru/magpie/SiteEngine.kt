@@ -14,6 +14,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
@@ -36,8 +39,8 @@ class SiteEngine(context: Context) {
         fun progress(fraction: Float?)
     }
 
-    /** Downloads into a private folder, hands the files to [store], then removes the folder. */
-    suspend fun download(url: String, maxHeight: Int?, listener: Listener, store: suspend (List<LocalFile>) -> Unit) {
+    /** Downloads into a private folder, hands the files to [store], then removes the folder. True when something of the post did not come. */
+    suspend fun download(url: String, maxHeight: Int?, listener: Listener, store: suspend (List<LocalFile>) -> Unit): Boolean {
         prepare(listener)
         listener.state("사진·영상 찾는 중")
         val id = UUID.randomUUID().toString()
@@ -69,15 +72,21 @@ class SiteEngine(context: Context) {
 
             val photos = Photos.find(pages.all, url)
             val ok = error == null || photos.isNotEmpty() && Ytdlp.noVideo(error)
-            if (photos.isNotEmpty() && ok) {
+            var partial = !ok
+            if (photos.isNotEmpty()) {
                 val name = "Reddit_" + (Regex("comments/(\\w+)").find(url)?.groupValues?.get(1) ?: id.take(8))
+                val job = currentCoroutineContext()[Job]
                 try {
-                    runInterruptible(Dispatchers.IO) {
-                        Photos.fetch(photos, work, name, { if (Thread.interrupted()) throw InterruptedException() }) {
+                    val got = runInterruptible(Dispatchers.IO) {
+                        Photos.fetch(photos, work, name, { job?.ensureActive() }) {
                             listener.state(if (photos.size == 1) "사진 받는 중" else "사진 받는 중 $it/${photos.size}")
                         }
                     }
-                } catch (e: IOException) { throw ExtractException(e.message ?: "사진을 받지 못했습니다") }
+                    if (got.size < photos.size) partial = true
+                } catch (e: IOException) {
+                    if (ok && finished(work).isEmpty()) throw ExtractException(e.message ?: "사진을 받지 못했습니다")
+                    partial = true
+                }
             }
             val site = Site.of(url)?.label
             // Photos-only when video came through.
@@ -86,9 +95,11 @@ class SiteEngine(context: Context) {
                 listener.state("사진 찾는 중")
                 var count = 0
                 val said = try {
-                    gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path) + (linked ?: url)) {
+                    val (code, said) = gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path) + (linked ?: url)) {
                         if (it.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
                     }
+                    partial = Gallery.partial(code, ok, count)
+                    said
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     if (!ok && finished(work).isEmpty()) throw e
                     "$e" // what is here must not be lost over this
@@ -103,6 +114,7 @@ class SiteEngine(context: Context) {
             listener.state("저장하는 중")
             listener.progress(null)
             store(files)
+            return partial
         } finally {
             YoutubeDL.getInstance().destroyProcessById(id)
             work.deleteRecursively()

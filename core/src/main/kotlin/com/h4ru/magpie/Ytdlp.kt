@@ -56,6 +56,7 @@ object Ytdlp {
     /** The post was read but has nothing for yt-dlp, which only knows video. */
     fun noVideo(output: String) = listOf("No video", "no media", "No media").any { output.contains(it) }
 
+    private const val GONE = "삭제됐거나 볼 수 없는 영상입니다"
     private const val OFFLINE = "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
 
     /** yt-dlp's English error, said plainly in Korean. */
@@ -73,6 +74,8 @@ object Ytdlp {
             has("temporarily locked", "unlock your account") ->
                 "${site ?: "사이트"}에서 계정을 잠시 잠갔습니다. 평소 쓰는 브라우저로 로그인해 잠금을 푼 뒤 다시 시도해 주세요"
             has("Could not authenticate you") -> "${site ?: "사이트"} 로그인이 만료됐습니다. 로그아웃한 뒤 다시 로그인해 주세요"
+            // The uploader's account, not the user's.
+            has("account") && has("terminated", "suspended") -> GONE
             has("NSFW", "authentication is required", "log in", "login", "sign in", "cookies", "account") ->
                 if (site != null) "$site 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
             has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
@@ -80,7 +83,7 @@ object Ytdlp {
             has("fragment") -> "영상의 일부를 받을 수 없어 멈췄습니다. 잠시 뒤 다시 시도해 주세요"
             has("Giving up after") -> OFFLINE // before "unavailable": the server may say "Service Unavailable"
             has("private") -> "비공개입니다"
-            has("unavailable", "removed", "deleted") -> "삭제됐거나 볼 수 없는 영상입니다"
+            has("unavailable", "removed", "deleted") -> GONE
             // Cut off in the middle of connecting: how blocked sites look, and waiting does not help.
             has("reset by peer", "ConnectionReset", "10054", "Connection was reset", "UNEXPECTED_EOF") ->
                 "연결이 중간에 끊겼습니다. 이 인터넷 회선에서 접속이 차단된 사이트일 수 있습니다"

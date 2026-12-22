@@ -24,6 +24,8 @@ class Item(val url: String, val tweetId: String?) {
     var busy by mutableStateOf(true)
     var failed by mutableStateOf(false)
     var files by mutableStateOf<List<Uri>>(emptyList())
+    /** Some of the post did not come. */
+    var partial by mutableStateOf(false)
 }
 
 /**
@@ -69,7 +71,7 @@ class Work private constructor(private val app: Context) {
                 item.progress = null
                 item.busy = false
                 persist()
-                toast("${item.files.size}개를 저장했습니다")
+                toast("${item.files.size}개를 저장했습니다" + if (item.partial) ". $PARTIAL" else "")
             } catch (e: CancellationException) {
                 item.fail("받기를 취소했습니다")
                 persist()
@@ -114,7 +116,7 @@ class Work private constructor(private val app: Context) {
             override fun title(text: String) { item.title = text }
             override fun progress(fraction: Float?) { item.progress = fraction }
         }
-        sites.download(item.url, if (fullQuality) null else 1080, listener) { files ->
+        item.partial = sites.download(item.url, if (fullQuality) null else 1080, listener) { files ->
             // All or none, so that trying again does not save some of them twice.
             var saved = false
             try { files.forEach { item.files += downloads.save(it) }; saved = true } finally {
@@ -144,6 +146,7 @@ class Work private constructor(private val app: Context) {
                 // Read again only when the app was killed in the middle.
                 put("state", if (item.busy) "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요" else item.state)
                 put("failed", item.failed || item.busy)
+                put("partial", item.partial)
                 put("files", JSONArray(item.files.map { it.toString() }))
             })
         }
@@ -161,6 +164,7 @@ class Work private constructor(private val app: Context) {
                 title = o.optString("title", url)
                 state = o.optString("state", "")
                 failed = o.optBoolean("failed", false)
+                partial = o.optBoolean("partial", false)
                 busy = false
                 files = o.optJSONArray("files")?.let { a ->
                     (0 until a.length()).mapNotNull { idx -> runCatching { Uri.parse(a.getString(idx)) }.getOrNull() }
@@ -171,6 +175,7 @@ class Work private constructor(private val app: Context) {
     }
 
     companion object {
+        const val PARTIAL = "일부는 받지 못했습니다"
         private const val FULL = "full"
         private const val HISTORY = "history"
         private var instance: Work? = null

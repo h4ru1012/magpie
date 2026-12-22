@@ -8,7 +8,6 @@ import java.net.http.HttpClient
 import java.net.http.WebSocket
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentHashMap
@@ -88,8 +87,7 @@ object BrowserLogin {
 
     suspend fun login(login: Login): Result = withContext<Result>(Dispatchers.IO) {
         val exe = browser() ?: return@withContext Result.Failed("Edge·Chrome 같은 브라우저를 찾지 못했습니다")
-        // The number of this process tells [removeOld] whether the folder is still in use.
-        val profile = File(profileRoot(exe), "${ProcessHandle.current().pid()}-${UUID.randomUUID()}").apply { mkdirs() }
+        val profile = File(profileRoot(exe), Paths.runName()).apply { mkdirs() }
         val port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
         log("${login.domain}: ${exe.name}", fresh = true)
         val window = ProcessBuilder(
@@ -147,12 +145,7 @@ object BrowserLogin {
 
     /** Profiles of runs that were killed: they still hold a login. */
     fun removeOld() {
-        for (root in setOf(Paths.web, snapRoot)) for (f in root.listFiles().orEmpty()) {
-            val pid = f.name.substringBefore('-').toLongOrNull()
-            // Before 0.6.2 the name began with a random part, which may look like a number.
-            val inUse = pid != null && f.name.length > 37 && ProcessHandle.of(pid).isPresent
-            if (!inUse) f.deleteRecursively()
-        }
+        for (root in setOf(Paths.web, snapRoot)) root.listFiles().orEmpty().filter { Paths.abandoned(it.name) }.forEach { it.deleteRecursively() }
     }
 
     private val snapRoot = File(System.getProperty("user.home"), "snap/chromium/common/magpie-login")

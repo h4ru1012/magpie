@@ -10,7 +10,6 @@ import com.h4ru.magpie.withoutCopies
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.util.UUID
 import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -26,6 +25,9 @@ open class DownloadException(message: String) : Exception(message)
 /** The files came but could not be put into the save folder. Asking the site again does not help. */
 class SaveException(message: String) : DownloadException(message)
 
+/** [partial]: something of the post did not come. */
+class Saved(val files: List<File>, val partial: Boolean)
+
 /** Runs the yt-dlp program for one link and moves what it made into the save folder. */
 object Engine {
     interface Listener {
@@ -34,7 +36,7 @@ object Engine {
         fun progress(fraction: Float?)
     }
 
-    suspend fun download(url: String, listener: Listener): List<File> {
+    suspend fun download(url: String, listener: Listener): Saved {
         Tools.ensure { text, p -> if (text.isNotEmpty()) { listener.state(text); listener.progress(p) } }
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (Login.forUrl(url) == Login.X && (Login.X.loggedIn || Settings.firefox)) {
@@ -43,16 +45,17 @@ object Engine {
         return attempt(url, listener, useLogin = true)
     }
 
-    private suspend fun attempt(url: String, listener: Listener, useLogin: Boolean): List<File> {
+    private suspend fun attempt(url: String, listener: Listener, useLogin: Boolean): Saved {
         listener.state("영상 찾는 중")
         listener.progress(null)
-        val id = UUID.randomUUID().toString()
+        val id = Paths.runName()
         val work = File(Paths.work, id).apply { mkdirs() }
         // yt-dlp rewrites the cookie file it is given, so every download gets its own copy.
         val jar = File(Paths.work, "$id.cookies")
         try {
             val login = Login.forUrl(url)
             val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { useLogin && it.isFile }?.let { Paths.privately(jar, it.readBytes()) }
+            jar.deleteOnExit() // closing the app does not come to the finally below
             val cmd = buildList {
                 add(Tools.ytdlp.path)
                 addAll(Ytdlp.options(if (Settings.best) null else 1080, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path))
@@ -79,20 +82,29 @@ object Engine {
             listener.progress(null)
             val photos = Photos.find(pages.all, url)
             val ok = code == 0 || photos.isNotEmpty() && Ytdlp.noVideo(output)
-            if (photos.isNotEmpty() && ok) {
+            var partial = !ok
+            if (photos.isNotEmpty() && (ok || useLogin)) {
                 val name = TweetParser.tweetId(url)?.let { "Twitter_$it" } ?: ("Reddit_" + (Regex("comments/(\\w+)").find(url)?.groupValues?.get(1) ?: id.take(8)))
                 val job = currentCoroutineContext()[Job]
                 withContext(Dispatchers.IO) {
                     try {
-                        Photos.fetch(photos, work, name, { job?.ensureActive() }) { listener.state(if (photos.size == 1) "사진 받는 중" else "사진 받는 중 $it/${photos.size}") }
-                    } catch (e: IOException) { throw DownloadException(e.message ?: "사진을 받지 못했습니다") }
+                        val got = Photos.fetch(photos, work, name, { job?.ensureActive() }) { listener.state(if (photos.size == 1) "사진 받는 중" else "사진 받는 중 $it/${photos.size}") }
+                        if (got.size < photos.size) partial = true
+                    } catch (e: IOException) {
+                        if (ok && finished(work).isEmpty()) throw DownloadException(e.message ?: "사진을 받지 못했습니다")
+                        partial = true
+                    }
                 }
             }
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
             if (photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
-                val why = try { gallery(linked ?: url, ok, cookies, work, listener, login?.label.takeIf { linked == null }) } catch (e: IOException) {
+                val why = try {
+                    val r = gallery(linked ?: url, ok, cookies, work, listener, login?.label.takeIf { linked == null })
+                    partial = r.partial
+                    r.why
+                } catch (e: IOException) {
                     if (!ok && finished(work).isEmpty()) throw e
                     null // what is here must not be lost over this
                 }
@@ -101,7 +113,7 @@ object Engine {
             val made = withoutCopies(finished(work))
             if (made.isEmpty()) throw DownloadException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
-            return withContext(Dispatchers.IO) { store(made, Settings.saveDir) }
+            return withContext(Dispatchers.IO) { Saved(store(made, Settings.saveDir), partial) }
         } finally {
             jar.delete()
             // After a cancel the killed programs may hold their files for a moment.
@@ -109,9 +121,12 @@ object Engine {
         }
     }
 
-    /** Runs gallery-dl into [work]. Returns why nothing came, when it can tell. */
-    private suspend fun gallery(url: String, photosOnly: Boolean, cookies: File?, work: File, listener: Listener, site: String?): String? {
-        if (!Tools.ensureGallery { text, p -> listener.state(text); listener.progress(p) }) return null
+    /** [why] nothing came, when gallery-dl can tell. */
+    private class Photographed(val partial: Boolean, val why: String?)
+
+    /** Runs gallery-dl into [work]. */
+    private suspend fun gallery(url: String, photosOnly: Boolean, cookies: File?, work: File, listener: Listener, site: String?): Photographed {
+        if (!Tools.ensureGallery { text, p -> listener.state(text); listener.progress(p) }) return Photographed(!photosOnly, null)
         listener.state("사진 찾는 중")
         listener.progress(null)
         var count = 0
@@ -120,7 +135,7 @@ object Engine {
             true
         }
         if (code != 0) System.err.println("gallery-dl exit $code:\n$output")
-        return Gallery.explain(output, site)
+        return Photographed(Gallery.partial(code, photosOnly, count), Gallery.explain(output, site))
     }
 
     /** Runs a program and returns its exit code and last lines. [line] says whether a line is worth keeping. */
@@ -161,7 +176,7 @@ object Engine {
     /** All of [files] or none: a copy that broke off must not look like a video. */
     private fun store(files: List<File>, dir: File): List<File> {
         val done = mutableListOf<File>()
-        val part = File(dir, ".magpie-${UUID.randomUUID()}.part")
+        val part = File(dir, ".magpie-${Paths.runName()}.part")
         try {
             dir.mkdirs()
             for (f in files) {

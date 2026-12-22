@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshLogins()
+        Updater.back()
         Updater.check(this)
     }
 
@@ -162,7 +163,7 @@ class MainActivity : ComponentActivity() {
         val detail = when {
             item.busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
             item.failed || bytes == 0L -> item.state
-            else -> (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
+            else -> (if (item.partial) "${Work.PARTIAL} · " else "") + (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
         }
         DownloadRow(
             item.title, item.url, detail, status, item.progress, remember(seen) { seen?.picture?.asImageBitmap() },

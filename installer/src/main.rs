@@ -9,6 +9,7 @@
 //! also reaches an update started by the app), leaves shortcuts, the app list and the old MSI alone.
 
 mod job;
+mod ours;
 mod payload;
 mod system;
 
@@ -269,6 +270,10 @@ impl eframe::App for App {
                 Msg::End(Err(Fail::Running)) => Step::AskClose,
                 Msg::End(Err(Fail::Other(s))) => Step::Failed(s),
             };
+        }
+        // Closing the window ends the program, and with it the thread that is swapping folders.
+        if matches!(self.step, Step::Working(_)) && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         let removing = self.payload.is_none();
         if self.a.update && matches!(self.step, Step::Done) {

@@ -56,6 +56,7 @@ object Tools {
     }
     private val quickjsUrl = "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/${quickjsFile.first}"
     private val quickjsSum = quickjsFile.second
+    private var quickjsFailed = 0L
 
     /** The folder yt-dlp should look in for ffmpeg, or null to use the one on PATH. */
     var ffmpeg: File? = null
@@ -76,16 +77,19 @@ object Tools {
                     ffmpegDir
                 }
             }
-            if (!quickjs.isFile) {
+            if (!quickjs.isFile && System.currentTimeMillis() - quickjsFailed > HOUR_MS) {
                 // Without it yt-dlp still works, but YouTube may offer fewer formats.
-                runCatching {
+                try {
                     fetch(quickjsUrl, "유튜브용 도구(QuickJS) 받는 중", status) {
                         val bytes = it.readBytes()
                         val sum = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { b -> "%02x".format(b) }
                         check(sum == quickjsSum) { "QuickJS 파일이 원본과 다릅니다" }
                         install(bytes, quickjs)
                     }
-                }.onFailure { System.err.println("QuickJS: ${it.message}") }
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    System.err.println("QuickJS: ${e.message}")
+                    quickjsFailed = System.currentTimeMillis() // all downloads wait here: not again at each one
+                }
             }
             if (System.currentTimeMillis() - Settings.updated > DAY_MS) {
                 status("받기 엔진 업데이트 확인 중", null)

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::ours::ours;
 use crate::payload::Payload;
 use crate::system::{self, EXE};
 
@@ -62,13 +63,45 @@ fn remove(dir: &Path) -> std::io::Result<()> {
     patiently(|| if dir.exists() { fs::remove_dir_all(dir) } else { Ok(()) })
 }
 
+/// Moves what the user keeps in the app's folder (videos, even) from the old copy to where it was.
+fn keep_others(old: &Path, dir: &Path) -> std::io::Result<()> {
+    for e in fs::read_dir(old)? {
+        let name = e?.file_name();
+        // The last two are Windows' own notes on how it shows a folder.
+        if ours(&name) || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("Thumbs.db") {
+            continue;
+        }
+        fs::create_dir_all(dir)?;
+        let (mut to, mut i) = (dir.join(&name), 2);
+        while to.exists() {
+            to = dir.join(format!("({i}) {}", name.to_string_lossy()));
+            i += 1;
+        }
+        rename(&old.join(&name), &to)?;
+    }
+    Ok(())
+}
+
+/// Finishes what a run that was cut short left in `old`: it may be the only copy.
+fn settle(old: &Path, dir: &Path) -> std::io::Result<()> {
+    if !old.exists() {
+        return Ok(());
+    }
+    if !dir.exists() {
+        return rename(old, dir);
+    }
+    keep_others(old, dir)?;
+    remove(old)
+}
+
 pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), Fail> {
     let me = std::env::current_exe()?;
     if o.dir == system::data_dir() {
         return Err(Fail::Other("이 폴더는 앱 데이터가 쓰는 곳이라 고를 수 없습니다".into()));
     }
-    let ours = o.dir.join(EXE).is_file();
-    if !ours && fs::read_dir(&o.dir).is_ok_and(|mut d| d.next().is_some()) {
+    let (new, old) = (beside(&o.dir, NEW), beside(&o.dir, OLD));
+    settle(&old, &o.dir)?;
+    if !o.dir.join(EXE).is_file() && fs::read_dir(&o.dir).is_ok_and(|mut d| d.next().is_some()) {
         return Err(Fail::Other(format!("폴더에 다른 파일이 있습니다: {}", o.dir.display())));
     }
     let msi = if o.integrate { system::old_msi(system::OLD_MSI) } else { vec![] };
@@ -83,9 +116,7 @@ pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), F
     }
 
     // Unpack next to the old copy, then swap: a failure halfway leaves the old one working.
-    let (new, old) = (beside(&o.dir, NEW), beside(&o.dir, OLD));
     let _ = fs::remove_dir_all(&new);
-    let _ = fs::remove_dir_all(&old);
     fs::create_dir_all(&new)?;
     let unpacked = p.extract(&me, &new, progress).and_then(|_| p.copy_program(&me, &new.join("uninstall.exe")));
     if let Err(e) = unpacked {
@@ -101,7 +132,8 @@ pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), F
         let _ = fs::remove_dir_all(&new);
         return Err(e.into());
     }
-    let _ = remove(&old);
+    // If this fails nothing is lost: the next run tries again.
+    let _ = settle(&old, &o.dir);
 
     if o.integrate {
         let data = system::data_dir();
@@ -134,11 +166,12 @@ fn replaced(before: &Path, now: &Path) -> bool {
     made_here(before) && !n.starts_with(&b) && !b.starts_with(&n)
 }
 
-/// Renamed first: when something in it is still in use nothing gets deleted.
+/// Renamed first: when something in it is still in use nothing gets deleted. What is not ours stays.
 fn remove_copy(dir: &Path) -> std::io::Result<()> {
     let old = beside(dir, OLD);
-    let _ = fs::remove_dir_all(&old);
+    settle(&old, dir)?;
     rename(dir, &old)?;
+    keep_others(&old, dir)?;
     remove(&old)
 }
 
@@ -190,6 +223,38 @@ mod tests {
         fs::write(mine.join("video.mp4"), "x").unwrap();
         remove_copy(&a).unwrap();
         assert!(!a.exists() && mine.join("video.mp4").is_file());
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn what_the_user_keeps_there_stays() {
+        let t = std::env::temp_dir().join(format!("magpie-keep-{}", std::process::id()));
+        let dir = t.join("Magpie");
+        let fill = |d: &Path| {
+            fs::create_dir_all(d.join("app")).unwrap();
+            for n in [EXE, "uninstall.exe", "desktop.ini", "a.mp4"] {
+                fs::write(d.join(n), "x").unwrap();
+            }
+        };
+        let names = |d: &Path| {
+            let mut n: Vec<_> = fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            n.sort();
+            n
+        };
+        fill(&dir);
+        remove_copy(&dir).unwrap();
+        assert_eq!(names(&dir), ["a.mp4"]);
+        assert_eq!(names(&t), ["Magpie"]);
+        // Cut short after the new copy came in: a second file of the name is kept too.
+        fill(&beside(&dir, OLD));
+        settle(&beside(&dir, OLD), &dir).unwrap();
+        assert_eq!(names(&dir), ["(2) a.mp4", "a.mp4"]);
+        // Cut short before that: the old copy comes back whole.
+        fs::remove_dir_all(&dir).unwrap();
+        fill(&beside(&dir, OLD));
+        settle(&beside(&dir, OLD), &dir).unwrap();
+        assert!(dir.join(EXE).is_file() && dir.join("a.mp4").is_file());
+        assert_eq!(names(&t), ["Magpie"]);
         fs::remove_dir_all(&t).unwrap();
     }
 }

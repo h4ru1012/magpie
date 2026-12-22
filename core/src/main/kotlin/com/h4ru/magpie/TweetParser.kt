@@ -26,10 +26,15 @@ sealed interface ParseResult {
  * often, so this searches by shape (rest_id, video_info.variants) and not by path.
  */
 object TweetParser {
-    private val LINK = Regex("""(?:twitter|x)\.com/(?:i/(?:web/)?|[^/\s]+/)status(?:es)?/(\d+)""", RegexOption.IGNORE_CASE)
+    /** X itself, and the addresses people put in its place to get better previews. */
+    private val LINK = Regex("""(?:https?://)?(?:[a-z0-9-]+\.)*(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx)\.com/(?:i/(?:web/)?|[^/\s?#]+/)status(?:es)?/(\d+)""", RegexOption.IGNORE_CASE)
     private val BLOCKED_TYPES = setOf("TweetTombstone", "TweetUnavailable")
 
-    fun tweetId(text: String): String? = LINK.find(text)?.groupValues?.get(1)
+    /** Only the first link counts, as everywhere. A tweet's own text may come before it, with t.co links in it. */
+    fun tweetId(text: String): String? {
+        val link = Links.all(text).firstOrNull { Links.host(it) != "t.co" } ?: text.trim()
+        return LINK.matchAt(link, 0)?.groupValues?.get(1)
+    }
 
     fun parse(body: String, tweetId: String): ParseResult {
         val root = try { JSONObject(body) } catch (_: Exception) { return ParseResult.NotHere }

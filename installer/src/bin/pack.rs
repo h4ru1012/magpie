@@ -3,6 +3,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 
+#[path = "../ours.rs"]
+mod ours;
+
 fn size(dir: &Path) -> io::Result<u64> {
     let mut n = 0;
     for e in fs::read_dir(dir)? {
@@ -17,6 +20,10 @@ fn main() -> io::Result<()> {
     let [_, program, app, version, output] = a.as_slice() else {
         panic!("pack <setup program> <app folder> <version> <output>")
     };
+    for e in fs::read_dir(app)? {
+        let name = e?.file_name();
+        assert!(ours::ours(&name), "add {name:?} to ours.rs");
+    }
     let mut enc = zstd::Encoder::new(Vec::new(), 19)?;
     enc.include_checksum(true)?;
     enc.multithread(std::thread::available_parallelism()?.get() as u32)?;

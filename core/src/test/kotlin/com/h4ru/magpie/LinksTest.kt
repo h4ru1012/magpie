@@ -11,6 +11,8 @@ class LinksTest {
         assertEquals("https://youtu.be/abc?si=1", Links.first("제목\nhttps://youtu.be/abc?si=1"))
         assertEquals("https://www.reddit.com/r/a/s/Xy", Links.first("보세요 (https://www.reddit.com/r/a/s/Xy)."))
         assertNull(Links.first("링크 없음"))
+        assertEquals("https://en.wikipedia.org/wiki/Magpie_(bird)", Links.first("(https://en.wikipedia.org/wiki/Magpie_(bird))."))
+        assertEquals("https://a.com/[1]", Links.first("https://a.com/[1]!"))
     }
 
     @Test fun siteMatchesOnlyItsOwnDomain() {

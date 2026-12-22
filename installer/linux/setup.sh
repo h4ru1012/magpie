@@ -23,6 +23,15 @@ say() { if [ -n "$ko" ]; then echo "$1"; else echo "$2"; fi; }
 die() { say "$1" "$2" >&2; exit 1; }
 start() { (setsid "$dir/bin/Magpie" >/dev/null 2>&1 9>&- &); }
 ours() { [ -x "$1/bin/Magpie" ] && [ -f "$1/uninstall.sh" ]; }
+# Only what came with the app is ever deleted: the user may keep videos in the same folder.
+drop() { rm -rf -- "$1/bin" "$1/lib" "$1/uninstall.sh"; rmdir -- "$1" 2>/dev/null || true; }
+keep_others() { local f n t i; while IFS= read -r -d '' f; do
+  n="${f##*/}"; t="$2/$n"; i=2
+  while [ -e "$t" ]; do t="$2/($i) $n"; i=$((i + 1)); done
+  mv -T -- "$f" "$t"
+done < <(find "$1" -mindepth 1 -maxdepth 1 ! -name bin ! -name lib ! -name uninstall.sh -print0); }
+# Finishes what a run that was cut short left in $old: it may be the only copy.
+settle() { [ -e "$old" ] || return 0; if [ ! -e "$dir" ]; then mv -T -- "$old" "$dir"; else keep_others "$old" "$dir" && rm -rf -- "$old"; fi; }
 running() { local p; for p in /proc/[0-9]*/exe; do case "$(readlink "$p" 2>/dev/null)" in "$dir/bin/Magpie"*|"${before:-$dir}/bin/Magpie"*) return 0;; esac; done; return 1; }
 
 # One at a time: closing the app starts a pending update, which must not meet a setup run by hand.
@@ -45,7 +54,7 @@ fi
 
 if [ -n "$remove" ]; then
   ours "$dir" || die "까치가 설치된 폴더가 아닙니다: $dir" "Not a Magpie folder: $dir"
-  rm -rf -- "$dir"
+  drop "$dir"
   rm -f -- "$desktop" "$icon"
   [ "$(readlink "$link" 2>/dev/null)" = "$dir/bin/Magpie" ] && rm -f -- "$link"
   if [ -n "$data" ]; then
@@ -60,6 +69,7 @@ fi
 new="$dir.magpie-new"; old="$dir.magpie-old" # names nobody else would give a folder: they get deleted
 trap 'code=$?; rm -rf -- "$new"; if [ $code -ne 0 ] && [ -n "$run" ] && ours "$dir"; then start; fi' EXIT
 
+settle
 [ "$(uname -m)" = "@ARCH@" ] || die "이 파일은 @ARCH@ 컴퓨터용입니다." "This file is for @ARCH@ computers."
 if [ -e "$dir" ] && ! ours "$dir" && [ -n "$(ls -A "$dir")" ]; then
   die "폴더에 다른 파일이 있습니다: $dir" "The folder holds other files: $dir"
@@ -67,7 +77,7 @@ fi
 say "까치 $VERSION 설치하는 중…" "Installing Magpie $VERSION…"
 # Unpacked beside the old copy and swapped, so a failure leaves the old one working.
 mkdir -p "$(dirname "$dir")"
-rm -rf -- "$new" "$old"
+rm -rf -- "$new"
 mkdir "$new"
 start=$(awk '/^__APP__$/ { print NR + 1; exit }' "$self")
 tail -n "+$start" "$self" | tar -xz -C "$new"
@@ -75,8 +85,8 @@ head -n "$((start - 2))" "$self" > "$new/uninstall.sh"
 chmod +x "$new/uninstall.sh" "$new/bin/Magpie"
 if [ -e "$dir" ]; then mv -- "$dir" "$old"; fi
 if ! mv -- "$new" "$dir"; then [ -e "$old" ] && mv -- "$old" "$dir"; exit 1; fi
-rm -rf -- "$old"
-[ -z "$before" ] || rm -rf -- "$before"
+settle
+[ -z "$before" ] || drop "$before"
 
 mkdir -p "$(dirname "$desktop")" "$(dirname "$icon")" "$(dirname "$link")"
 cp -- "$dir/lib/Magpie.png" "$icon"

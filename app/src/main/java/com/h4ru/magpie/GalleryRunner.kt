@@ -27,8 +27,8 @@ class GalleryRunner(private val app: Context) {
     private var running = 0
     private var failed = 0L
 
-    /** Returns all output. The caller has prepared yt-dlp, which unpacks Python. */
-    suspend fun run(arguments: List<String>, line: (String) -> Unit): String {
+    /** Returns the exit code and all output. The caller has prepared yt-dlp, which unpacks Python. */
+    suspend fun run(arguments: List<String>, line: (String) -> Unit): Pair<Int, String> {
         // One at a time, and never replacing the packages another run is using.
         setup.withLock {
             if (running == 0) runInterruptible(Dispatchers.IO) { prepare() }
@@ -37,7 +37,7 @@ class GalleryRunner(private val app: Context) {
         try { return start(arguments, line) } finally { withContext(NonCancellable) { setup.withLock { running-- } } }
     }
 
-    private suspend fun start(arguments: List<String>, line: (String) -> Unit): String {
+    private suspend fun start(arguments: List<String>, line: (String) -> Unit): Pair<Int, String> {
         val p = ProcessBuilder(listOf(File(app.applicationInfo.nativeLibraryDir, "libpython.so").path, "-m", "gallery_dl") + arguments)
             .redirectErrorStream(true).directory(app.cacheDir).apply {
                 environment().putAll(mapOf(
@@ -53,7 +53,7 @@ class GalleryRunner(private val app: Context) {
         val out = StringBuilder()
         try {
             // Cancelling closes nothing by itself; ending the process ends the read.
-            runInterruptible(Dispatchers.IO) {
+            val code = runInterruptible(Dispatchers.IO) {
                 val reader = p.inputStream.bufferedReader()
                 while (true) {
                     if (!reader.ready() && p.isAlive) { Thread.sleep(50); continue }
@@ -61,11 +61,12 @@ class GalleryRunner(private val app: Context) {
                     out.appendLine(l)
                     line(l)
                 }
+                p.waitFor()
             }
+            return code to out.toString()
         } finally {
             p.destroy()
         }
-        return out.toString()
     }
 
     private fun prepare() {

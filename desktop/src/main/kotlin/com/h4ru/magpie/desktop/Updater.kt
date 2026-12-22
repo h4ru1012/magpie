@@ -60,7 +60,7 @@ object Updater {
     fun onExit() { install("--silent") }
 
     private fun install(vararg more: String): Boolean {
-        val f = file ?: return false
+        val f = file?.takeIf { it.isFile } ?: return false // it goes when a newer one is being fetched
         val dir = home ?: return false
         if (started) return false
         val run = if (Paths.windows) listOf(f.path) else listOf("bash", f.path)

@@ -30,6 +30,18 @@ object Updater {
 
     private val scope = MainScope()
     private var checked = 0L
+    private var asked = false
+
+    /** Android has asked the user, or wanted to: it opens nothing while the app is not on the screen. */
+    fun asking() { asked = true }
+
+    /** The user is back without an answer having come. Let them press the button again. */
+    fun back() {
+        if (!asked) return
+        asked = false
+        busy = false
+        state = null
+    }
 
     fun version(context: Context): String = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
 
@@ -103,6 +115,7 @@ class InstallResult : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                Updater.asking()
                 @Suppress("DEPRECATION")
                 val ask = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                 context.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

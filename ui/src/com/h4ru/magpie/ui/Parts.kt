@@ -217,10 +217,7 @@ fun DownloadRow(
     }
 }
 
-private fun letter(url: String): String {
-    val host = Links.host(url)?.let(Links::domain).orEmpty()
-    return if (host == "youtu.be") "Y" else host.take(1).uppercase()
-}
+private fun letter(url: String): String = Links.host(url)?.let(Links::domain).orEmpty().take(1).uppercase()
 
 fun sizeText(bytes: Long): String = when {
     bytes >= 1L shl 30 -> "%.1fGB".format(bytes / (1L shl 30).toDouble())

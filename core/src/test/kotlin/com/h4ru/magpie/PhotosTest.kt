@@ -82,4 +82,25 @@ class PhotosTest {
         assertEquals("127.0.0.1", Links.domain("127.0.0.1"))
         assertEquals("localhost", Links.domain("localhost"))
     }
+
+    @Test fun onePhotoThatIsGoneDoesNotStopTheOthers() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { x ->
+            x.responseHeaders.add("Content-Type", "image/jpeg")
+            when (x.requestURI.path) {
+                "/ok" -> { x.sendResponseHeaders(200, 3); x.responseBody.write(ByteArray(3)) }
+                "/cut" -> { x.sendResponseHeaders(200, 9); x.responseBody.write(ByteArray(3)) }
+                else -> x.sendResponseHeaders(404, -1)
+            }
+            x.close()
+        }
+        server.start()
+        val dir = java.nio.file.Files.createTempDirectory("magpie").toFile()
+        try {
+            val at = "http://127.0.0.1:${server.address.port}"
+            assertEquals(listOf("a_photo2.jpg"), Photos.fetch(listOf("$at/gone", "$at/ok", "$at/cut"), dir, "a", {}) {}.map { it.name })
+            assertEquals(listOf("a_photo2.jpg"), finished(dir).map { it.name })
+            assertTrue(runCatching { Photos.fetch(listOf("$at/gone"), dir, "b", {}) {} }.isFailure)
+        } finally { server.stop(0); dir.deleteRecursively() }
+    }
 }

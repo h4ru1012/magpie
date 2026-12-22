@@ -74,9 +74,7 @@ fun main(args: Array<String>) {
         println("${login.label} 로그인 창을 엽니다. 로그인되면 저절로 닫힙니다")
         return println(kotlinx.coroutines.runBlocking { BrowserLogin.login(login) })
     }
-    // Left over from a run that was killed. A day is longer than any download still going.
-    Paths.work.listFiles().orEmpty().filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }.forEach { it.deleteRecursively() }
-    thread(isDaemon = true) { BrowserLogin.removeOld() }
+    thread(isDaemon = true) { Paths.removeOld(Settings.saveDir); BrowserLogin.removeOld() }
     application {
         Window(
             onCloseRequest = { Work.cancelAll(); Updater.onExit(); exitApplication() },
@@ -100,12 +98,13 @@ private fun getFromCommandLine(links: List<String>) {
             val url = Links.first(link) ?: run { println("링크가 아닙니다: $link"); failed = true; null } ?: continue
             var last = ""
             try {
-                val files = Engine.download(url, object : Engine.Listener {
+                val got = Engine.download(url, object : Engine.Listener {
                     override fun state(text: String) { if (text != last) { last = text; println(text) } }
                     override fun title(text: String) = println("제목: $text")
                     override fun progress(fraction: Float?) {}
                 })
-                files.forEach { println("저장: ${it.path} (${it.length()} bytes)") }
+                got.files.forEach { println("저장: ${it.path} (${it.length()} bytes)") }
+                if (got.partial) { println(PARTIAL); failed = true }
             } catch (e: DownloadException) {
                 println("실패: ${e.message}"); failed = true
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -117,12 +116,16 @@ private fun getFromCommandLine(links: List<String>) {
     if (failed) kotlin.system.exitProcess(1)
 }
 
+private const val PARTIAL = "일부는 받지 못했습니다"
+
 class Item(val url: String) {
     var title by mutableStateOf<String?>(null)
     var state by mutableStateOf("대기 중")
     var progress by mutableStateOf<Float?>(null)
     var files by mutableStateOf<List<File>>(emptyList())
     var error by mutableStateOf<String?>(null)
+    /** Some of the post did not come. */
+    var partial by mutableStateOf(false)
     var running by mutableStateOf(false)
     var job: Job? = null
 }
@@ -143,11 +146,13 @@ object Work {
         item.running = true
         item.job = scope.launch {
             try {
-                item.files = Engine.download(item.url, object : Engine.Listener {
+                val got = Engine.download(item.url, object : Engine.Listener {
                     override fun state(text: String) { item.state = text }
                     override fun title(text: String) { item.title = text }
                     override fun progress(fraction: Float?) { item.progress = fraction }
                 })
+                item.partial = got.partial
+                item.files = got.files
                 item.state = "저장했습니다"
             } catch (e: CancellationException) {
                 item.error = "받기를 취소했습니다"
@@ -208,7 +213,7 @@ private fun ItemRow(item: Item) {
     val detail = when (status) {
         Status.Busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
         Status.Failed -> item.error.orEmpty()
-        Status.Done -> (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
+        Status.Done -> (if (item.partial) "$PARTIAL · " else "") + (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
     }
     DownloadRow(
         item.title ?: item.url, item.url, detail, status, item.progress, picture,
@@ -300,11 +305,15 @@ private fun openLogin(login: Login, message: (String?) -> Unit, done: () -> Unit
     ui.launch {
         val any = login.cookie.isEmpty()
         message("${login.label} 로그인 창을 열었습니다. " + if (any) "로그인한 뒤 그 창을 닫아 주세요" else "로그인되면 저절로 닫힙니다")
-        message(when (val r = BrowserLogin.login(login)) {
-            BrowserLogin.Result.Done -> if (any) "${login.label} 로그인 정보를 저장했습니다" else "${login.label} 로그인했습니다"
-            BrowserLogin.Result.Closed -> "${login.label} 로그인이 되지 않은 채 창이 닫혔습니다"
-            is BrowserLogin.Result.Failed -> r.reason + if (Settings.firefox) "" else ". 아래 'Firefox 로그인 쓰기'를 켜면 Firefox 에 로그인된 상태를 씁니다"
-        })
-        done()
+        try {
+            message(when (val r = BrowserLogin.login(login)) {
+                BrowserLogin.Result.Done -> if (any) "${login.label} 로그인 정보를 저장했습니다" else "${login.label} 로그인했습니다"
+                BrowserLogin.Result.Closed -> "${login.label} 로그인이 되지 않은 채 창이 닫혔습니다"
+                is BrowserLogin.Result.Failed -> r.reason + if (Settings.firefox) "" else ". 아래 'Firefox 로그인 쓰기'를 켜면 Firefox 에 로그인된 상태를 씁니다"
+            })
+        } catch (e: Exception) {
+            e.printStackTrace()
+            message("${login.label} 로그인하지 못했습니다: ${e.message}")
+        } finally { done() } // else no login button works any more
     }
 }

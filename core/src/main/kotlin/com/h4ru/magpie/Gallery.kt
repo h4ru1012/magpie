@@ -19,6 +19,12 @@ object Gallery {
         if (cookies != null) { add("--cookies"); add(cookies) }
     }
 
+    /**
+     * Whether something is missing after it ended with [code] and saved [count] files. When yt-dlp got
+     * the video, a site that gallery-dl does not know or that has no photos is no loss.
+     */
+    fun partial(code: Int, photosOnly: Boolean, count: Int): Boolean = code != 0 && (!photosOnly || count > 0)
+
     /** Null when gallery-dl does not know the site either: then yt-dlp's reason is the one to show. */
     fun explain(output: String, site: String?): String? {
         fun has(vararg w: String) = w.any { output.contains(it, true) }
