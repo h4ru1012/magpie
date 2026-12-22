@@ -1,47 +1,35 @@
 package com.h4ru.magpie.desktop
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +37,21 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.h4ru.magpie.Links
+import com.h4ru.magpie.ui.Action
+import com.h4ru.magpie.ui.DownloadRow
+import com.h4ru.magpie.ui.EmptyHint
+import com.h4ru.magpie.ui.Header
+import com.h4ru.magpie.ui.Icons
+import com.h4ru.magpie.ui.LinkBar
+import com.h4ru.magpie.ui.LocalPalette
+import com.h4ru.magpie.ui.MagpieTheme
+import com.h4ru.magpie.ui.SettingRow
+import com.h4ru.magpie.ui.SettingSwitch
+import com.h4ru.magpie.ui.SettingTitle
+import com.h4ru.magpie.ui.SiteField
+import com.h4ru.magpie.ui.Status
+import com.h4ru.magpie.ui.UpdateBanner
+import com.h4ru.magpie.ui.sizeText
 import java.awt.Desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
@@ -60,7 +63,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "--get") return getFromCommandLine(args.drop(1))
@@ -78,16 +80,7 @@ fun main(args: Array<String>) {
             title = Paths.appName,
             icon = remember { BitmapPainter(Item::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) },
         ) {
-            val dark = isSystemInDarkTheme()
-            val colors = if (dark) darkColorScheme(
-                primary = Color(0xFFE0E0E0), secondary = Color(0xFF5B8FFF),
-                background = Color(0xFF1A1A1A), surface = Color(0xFF242424),
-                onBackground = Color(0xFFE0E0E0), onSurface = Color(0xFFE0E0E0),
-                error = Color(0xFFEF5350),
-            ) else lightColorScheme(primary = Color(0xFF111111), secondary = Color(0xFF2F6BFF))
-            MaterialTheme(colorScheme = colors) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen() }
-            }
+            MagpieTheme(isSystemInDarkTheme()) { Screen() }
         }
         LaunchedEffect(Unit) { Updater.watch() }
     }
@@ -168,128 +161,113 @@ object Work {
 
 @Composable
 fun Screen() {
+    var settings by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
-    var best by remember { mutableStateOf(Settings.best) }
-    var saveDir by remember { mutableStateOf(Settings.saveDir) }
-    var logins by remember { mutableIntStateOf(0) } // bumped to re-read login state
     var engine by remember { mutableStateOf<String?>(null) }
-    var note by remember { mutableStateOf<String?>(null) }
-    var site by remember { mutableStateOf("") }
-    var loggingIn by remember { mutableStateOf(false) }
-    var firefox by remember { mutableStateOf(Settings.firefox) }
 
     LaunchedEffect(Unit) {
         runCatching { Tools.ensure { text, p -> engine = if (text.isEmpty()) null else text + (p?.let { " ${(it * 100).toInt()}%" } ?: "") } }
             .onFailure { engine = "받기 엔진을 준비하지 못했습니다: ${it.message}" }
     }
+    if (settings) return SettingsPage { settings = false }
 
     fun submit() {
         message = if (Work.add(link)) { link = ""; null } else "링크를 찾지 못했습니다"
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(Paths.appName, fontSize = 22.sp, style = MaterialTheme.typography.titleLarge)
-            Updater.version?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)) }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = link,
-                onValueChange = { link = it },
-                placeholder = { Text("X·유튜브·인스타 등 사진·영상 링크") },
-                singleLine = true,
-                modifier = Modifier.weight(1f).onPreviewKeyEvent {
-                    if (it.key == Key.Enter && it.type == KeyEventType.KeyDown) { submit(); true } else false
-                },
-            )
-            TextButton(onClick = {
-                val clip = runCatching { Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as String }.getOrNull()
-                if (clip != null) { link = clip; submit() }
-            }) { Text("붙여넣고 받기") }
-            Button(onClick = ::submit) { Text("받기") }
-        }
-        message?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
-
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            FilterChip(selected = best, onClick = { best = !best; Settings.best = best },
-                label = { Text(if (best) "최고 화질 (4K까지)" else "1080p까지") })
-            logins.let { _ ->
-                (Login.all + Login.customs()).forEach { l ->
-                    val on = l.loggedIn
-                    FilterChip(selected = on, enabled = on || !loggingIn, onClick = {
-                        if (on) { Paths.cookieFile(l.domain).delete(); logins++ } else { loggingIn = true; openLogin(l, { note = it }) { logins++; loggingIn = false } }
-                    }, label = { Text(if (on) "${l.label} 로그아웃" else "${l.label} 로그인") })
-                }
-            }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(site, { site = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("다른 사이트 로그인 (예: vimeo.com)") })
-            TextButton(enabled = !loggingIn && site.isNotBlank(), onClick = {
-                val host = com.h4ru.magpie.Links.site(site)
-                if (host == null) note = "사이트 주소를 확인해 주세요"
-                else { loggingIn = true; openLogin(Login.forUrl("https://$host/") ?: Login.custom(host), { note = it }) { logins++; loggingIn = false; site = "" } }
-            }) { Text("로그인 창 열기") }
-        }
-        FilterChip(selected = firefox, onClick = { firefox = !firefox; Settings.firefox = firefox },
-            label = { Text("Firefox 로그인 쓰기 (여기서 로그인 안 한 사이트)") })
-        FilterChip(selected = false, onClick = {
-            chooseCookies()?.let { f ->
-                val got = runCatching { BrowserLogin.import(f) }.getOrDefault(emptyList())
-                note = if (got.isEmpty()) "이 파일에는 로그인 정보가 없습니다" else got.joinToString { it.label } + " 로그인을 불러왔습니다. 내보낸 파일은 지워도 됩니다"
-                logins++
-            }
-        }, label = { Text("쿠키 파일(cookies.txt) 불러오기") })
-        note?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary) }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("저장: ${saveDir.path}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            TextButton(onClick = { chooseDir(saveDir)?.let { saveDir = it; Settings.saveDir = it } }) { Text("바꾸기") }
-            TextButton(onClick = { open(saveDir.apply { mkdirs() }) }) { Text("폴더 열기") }
-        }
+    Column(Modifier.fillMaxSize()) {
+        Header(Paths.appName, Work.items.size) { settings = true }
         Updater.ready?.let { r ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("새 버전 ${r.version} 준비됨" + if (r.notes.isEmpty()) "" else ": ${r.notes}", fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                TextButton(enabled = Work.items.none { it.running }, onClick = { Updater.restart() }) { Text("다시 시작해서 업데이트") }
-            }
+            UpdateBanner("새 버전 ${r.version} 준비됨" + if (r.notes.isEmpty()) "" else ": ${r.notes}", "다시 시작해서 업데이트", Work.items.none { it.running }) { Updater.restart() }
         }
-        engine?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary) }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-            items(Work.items, key = { it.hashCode() }) { ItemCard(it) }
-        }
+        if (Work.items.isEmpty()) EmptyHint(Modifier.weight(1f), "붙여넣기 버튼을 누르면 바로 받습니다")
+        else LazyColumn(Modifier.weight(1f).fillMaxWidth()) { items(Work.items, key = { System.identityHashCode(it) }) { ItemRow(it) } }
+        val p = LocalPalette.current
+        engine?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.muted, fontSize = 12.sp) }
+        message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.bad, fontSize = 13.sp) }
+        LinkBar(link, { link = it; message = null }, "붙여넣고 받기", {
+            val clip = runCatching { Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as String }.getOrNull()
+            if (clip != null) { link = clip; submit() }
+        }, ::submit)
     }
 }
 
 @Composable
-fun ItemCard(item: Item) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(item.title ?: item.url, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-            if (item.title != null) Text(item.url, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-            when {
-                item.running -> {
-                    Text(item.state + (item.progress?.let { " ${(it * 100).toInt()}%" } ?: ""), fontSize = 12.sp)
-                    item.progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
-                        ?: LinearProgressIndicator(Modifier.fillMaxWidth())
+private fun ItemRow(item: Item) {
+    val picture by produceState<ImageBitmap?>(null, item.files) { value = item.files.firstNotNullOfOrNull { Thumbs.of(it) } }
+    val bytes = remember(item.files) { item.files.sumOf { it.length() } }
+    val status = if (item.running) Status.Busy else if (item.error != null) Status.Failed else Status.Done
+    val detail = when (status) {
+        Status.Busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+        Status.Failed -> item.error.orEmpty()
+        Status.Done -> (if (item.files.size > 1) "${item.files.size}개 · " else "") + sizeText(bytes)
+    }
+    DownloadRow(
+        item.title ?: item.url, item.url, detail, status, item.progress, picture,
+        onOpen = item.files.firstOrNull()?.let { { open(it) } },
+        onCancel = { item.job?.cancel() },
+        onRetry = { Work.start(item) },
+        actions = if (item.running) emptyList() else buildList {
+            if (item.error != null) add(Action("다시 시도") { Work.start(item) })
+            item.files.forEachIndexed { i, f -> add(Action(if (item.files.size == 1) "열기" else "열기 ${i + 1}") { open(f) }) }
+            item.files.firstOrNull()?.let { f -> add(Action("폴더") { open(f.parentFile) }) }
+            add(Action("목록에서 지우기") { Work.items.remove(item) })
+        },
+    )
+}
+
+@Composable
+private fun SettingsPage(onBack: () -> Unit) {
+    var best by remember { mutableStateOf(Settings.best) }
+    var saveDir by remember { mutableStateOf(Settings.saveDir) }
+    var firefox by remember { mutableStateOf(Settings.firefox) }
+    var logins by remember { mutableIntStateOf(0) } // bumped to re-read login state
+    var site by remember { mutableStateOf("") }
+
+    fun login(l: Login) { loggingIn = true; openLogin(l, { note = it }) { logins++; loggingIn = false } }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onBack) { Icon(Icons.Back, "뒤로", Modifier.size(22.dp)) }
+            Text("설정", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        note?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontSize = 13.sp) }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            SettingTitle("받기")
+            SettingSwitch("최고 화질", if (best) "4K까지 받습니다" else "1080p까지 받습니다", best) { best = !best; Settings.best = best }
+            SettingRow("저장 폴더 바꾸기", saveDir.path) { chooseDir(saveDir)?.let { saveDir = it; Settings.saveDir = it } }
+            SettingRow("저장 폴더 열기") { open(saveDir.apply { mkdirs() }) }
+            SettingTitle("로그인")
+            key(logins) {
+                (Login.all + Login.customs()).forEach { l ->
+                    val on = l.loggedIn
+                    SettingRow(l.label, if (on) "로그인됨 · 로그아웃" else "로그인", good = on, enabled = on || !loggingIn) {
+                        if (on) { Paths.cookieFile(l.domain).delete(); logins++ } else login(l)
+                    }
                 }
-                item.error != null -> Text(item.error!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                else -> Text("${item.state} (${item.files.size}개)", fontSize = 12.sp, color = Color(0xFF4CAF50))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (item.running) TextButton(onClick = { item.job?.cancel() }) { Text("취소") }
-                if (!item.running && item.error != null) TextButton(onClick = { Work.start(item) }) { Text("다시") }
-                item.files.firstOrNull()?.let { f ->
-                    TextButton(onClick = { open(f) }) { Text("재생") }
-                    TextButton(onClick = { open(f.parentFile) }) { Text("폴더") }
+            SiteField(site, { site = it }, !loggingIn) {
+                val host = Links.site(site)
+                if (host == null) note = "사이트 주소를 확인해 주세요"
+                else { login(Login.forUrl("https://$host/") ?: Login.custom(host)); site = "" }
+            }
+            SettingSwitch("Firefox 로그인 쓰기", "여기서 로그인하지 않은 사이트에 씁니다", firefox) { firefox = !firefox; Settings.firefox = firefox }
+            SettingRow("쿠키 파일(cookies.txt) 불러오기") {
+                chooseCookies()?.let { f ->
+                    val got = runCatching { BrowserLogin.import(f) }.getOrDefault(emptyList())
+                    note = if (got.isEmpty()) "이 파일에는 로그인 정보가 없습니다" else got.joinToString { it.label } + " 로그인을 불러왔습니다. 내보낸 파일은 지워도 됩니다"
+                    logins++
                 }
-                Spacer(Modifier.width(0.dp))
-                if (!item.running) TextButton(onClick = { Work.items.remove(item) }) { Text("목록에서 지우기") }
             }
+            Updater.version?.let { SettingTitle("버전 $it") }
         }
     }
 }
+
+// Outside the page: a login window may still be open when the page is left.
+private var loggingIn by mutableStateOf(false)
+private var note by mutableStateOf<String?>(null)
 
 private fun open(f: File) {
     runCatching { Desktop.getDesktop().open(f) }.onFailure {

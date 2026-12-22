@@ -54,6 +54,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -223,8 +224,8 @@ fun SettingTitle(text: String) = Text(text, Modifier.padding(start = 20.dp, end 
 fun SettingRow(title: String, value: String = "", good: Boolean = false, enabled: Boolean = true, bad: Boolean = false, onClick: () -> Unit) {
     val p = LocalPalette.current
     Row(Modifier.fillMaxWidth().clickable(enabled, onClick = onClick).padding(horizontal = 20.dp, vertical = 13.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), color = if (bad) p.bad else if (enabled) p.text else p.muted, fontSize = 15.sp)
-        if (value.isNotEmpty()) Text(value, color = if (good) p.good else p.muted, fontSize = 13.sp)
+        Text(title, color = if (bad) p.bad else if (enabled) p.text else p.muted, fontSize = 15.sp)
+        Text(value, Modifier.weight(1f), color = if (good) p.good else p.muted, fontSize = 13.sp, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.StartEllipsis)
     }
 }
 

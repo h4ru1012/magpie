@@ -34,7 +34,7 @@ JDK 21, Android SDK, Rust가 필요합니다.
     ./gradlew :app:assembleDebug      # 안드로이드
     ./gradlew :desktop:run            # 데스크톱 실행
 
-- `core/` 공통 코드, `app/` 안드로이드, `desktop/` 윈도우·리눅스, `installer/` 설치 프로그램
+- `core/` 공통 코드, `ui/` 두 앱이 같이 쓰는 화면 부품, `app/` 안드로이드, `desktop/` 윈도우·리눅스, `installer/` 설치 프로그램
 - 직접 빌드해 배포한다면 `core/…/Update.kt`의 주소와 공개 키를 본인 것으로 바꾸세요.
 
 ## 라이선스
