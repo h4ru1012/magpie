@@ -56,9 +56,15 @@ object Ytdlp {
     /** The post was read but has nothing for yt-dlp, which only knows video. */
     fun noVideo(output: String) = listOf("No video", "no media", "No media").any { output.contains(it) }
 
+    private const val OFFLINE = "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
+
     /** yt-dlp's English error, said plainly in Korean. */
     fun explain(output: String, url: String, site: String? = Site.of(url)?.label): String {
-        val error = output.lineSequence().lastOrNull { it.startsWith("ERROR:") }?.removePrefix("ERROR:")?.trim().orEmpty()
+        val lines = output.lines()
+        val at = lines.indexOfLast { it.startsWith("ERROR:") }
+        // During a download the reason comes on the line after "ERROR:", because yt-dlp goes back over its progress line.
+        val error = if (at < 0) "" else lines[at].removePrefix("ERROR:").trim()
+            .ifEmpty { lines.drop(at + 1).firstOrNull(String::isNotBlank)?.removePrefix("[download]")?.trim().orEmpty() }
         fun has(vararg words: String) = words.any { error.contains(it, true) }
         return when {
             has("HTTP Error 451") -> "이 나라에서는 제공하지 않는다고 사이트가 거절했습니다"
@@ -72,12 +78,13 @@ object Ytdlp {
             has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
             noVideo(error) -> "이 링크에는 받을 사진이나 영상이 없습니다"
             has("fragment") -> "영상의 일부를 받을 수 없어 멈췄습니다. 잠시 뒤 다시 시도해 주세요"
+            has("Giving up after") -> OFFLINE // before "unavailable": the server may say "Service Unavailable"
             has("private") -> "비공개입니다"
             has("unavailable", "removed", "deleted") -> "삭제됐거나 볼 수 없는 영상입니다"
             // Cut off in the middle of connecting: how blocked sites look, and waiting does not help.
             has("reset by peer", "ConnectionReset", "10054", "Connection was reset", "UNEXPECTED_EOF") ->
                 "연결이 중간에 끊겼습니다. 이 인터넷 회선에서 접속이 차단된 사이트일 수 있습니다"
-            has("Unable to download", "timed out", "resolve", "Connection") -> "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
+            has("Unable to download", "timed out", "resolve", "Connection") -> OFFLINE
             error.isNotEmpty() -> "받지 못했습니다: ${error.take(160)}"
             else -> "받지 못했습니다"
         }

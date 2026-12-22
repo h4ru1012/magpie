@@ -1,5 +1,6 @@
 package com.h4ru.magpie
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,5 +27,12 @@ class YtdlpTest {
     @Test fun aBlockedSiteIsNotATemporaryFailure() {
         val text = Ytdlp.explain("ERROR: [generic] Unable to download webpage: ('Connection aborted.', ConnectionResetError(10054, 'x'))", "https://a.com/1")
         assertTrue(text, text.startsWith("연결이 중간에 끊겼습니다"))
+    }
+
+    @Test fun reasonOnTheNextLine() {
+        val broken = "ERROR: \r[download] Got error: HTTP Error 503: Service Unavailable. Giving up after 10 retries\n"
+        assertEquals("사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요", Ytdlp.explain(broken, "https://a.com/v"))
+        assertEquals("영상의 일부를 받을 수 없어 멈췄습니다. 잠시 뒤 다시 시도해 주세요", Ytdlp.explain("ERROR: \nERROR: fragment 2 not found, unable to continue", "https://a.com/v"))
+        assertEquals("받지 못했습니다", Ytdlp.explain("ERROR: ", "https://a.com/v"))
     }
 }
