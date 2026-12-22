@@ -152,20 +152,6 @@ class Downloads(private val context: Context) {
         }.orEmpty()
     }
 
-    /** Everything this app saved: Android shows an app only its own files. */
-    suspend fun all(): List<Uri> = withContext(Dispatchers.IO) {
-        val out = private.listFiles().orEmpty().map { FileProvider.getUriForFile(context, "com.h4ru.magpie.files", it) }.toMutableList()
-        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
-        for (collection in listOf(MediaStore.Video.Media.getContentUri(volume), MediaStore.Images.Media.getContentUri(volume), MediaStore.Audio.Media.getContentUri(volume))) {
-            resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("%/Magpie/%"), null)?.use { c -> while (c.moveToNext()) out += ContentUris.withAppendedId(collection, c.getLong(0)) }
-        }
-        tree?.let { t ->
-            fun walk(dir: Uri, depth: Int) { for ((uri, name, folder) in children(t, dir)) if (!folder) { if (mime(name) != null) out += uri } else if (depth < 3) walk(uri, depth + 1) }
-            runCatching { walk(DocumentsContract.buildDocumentUriUsingTree(t, DocumentsContract.getTreeDocumentId(t)), 0) }
-        }
-        out
-    }
-
     private suspend fun fetch(url: String, out: FileOutputStream, onProgress: (Float) -> Unit) {
         var done = 0L
         var total = -1L

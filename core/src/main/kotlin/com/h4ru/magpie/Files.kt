@@ -6,6 +6,24 @@ import java.io.File
 /** What a stopped recording left in [dir]. */
 fun recordings(dir: File): List<File> = dir.listFiles().orEmpty().filter { it.name.endsWith(".part") && it.length() > 0 }.sortedBy { it.name }
 
+/**
+ * Makes whole files of what a recording left that was stopped or broke off. yt-dlp takes the sound
+ * out only at the very end, so for [sound] that is done here too. [ffmpeg] gives its exit code.
+ */
+suspend fun mend(dir: File, sound: Boolean, ffmpeg: suspend (List<String>) -> Int) {
+    if (finished(dir).any { !sound || isSound(it) }) return
+    for (part in recordings(dir) + if (sound) finished(dir).filter { kindOf(it.name) == Kind.VIDEO } else emptyList()) {
+        val name = part.name.removeSuffix(".part")
+        val whole = File(dir, if (sound) name.substringBeforeLast('.') + ".m4a" else name)
+        val copy = listOf("-c", "copy", "-bsf:a", "aac_adtstoasc")
+        // What m4a cannot hold as it is gets converted.
+        for (how in if (sound) listOf(listOf("-vn") + copy, listOf("-vn", "-c:a", "aac", "-b:a", "192k")) else listOf(copy)) {
+            if (ffmpeg(listOf("-i", part.path) + how + whole.path) == 0) break
+            whole.delete()
+        }
+    }
+}
+
 private val UNFINISHED = Regex(""".*(\.part|\.ytdl|\.part-Frag.*|_\d{5}\.(f.+|temp)\.\w+)""")
 
 /** The whole files in [dir]. After a failure yt-dlp leaves others there too. */

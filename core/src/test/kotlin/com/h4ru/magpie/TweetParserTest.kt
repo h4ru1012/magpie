@@ -47,6 +47,14 @@ class TweetParserTest {
         assertEquals(listOf("20"), fallback.videos.map { it.mediaId })
     }
 
+    @Test fun wordsOfAQuotedTweetAreNotTaken() {
+        val quoted = """"quoted_status_result":{"result":{"rest_id":"2","legacy":{"full_text":"other"}}}"""
+        val t = """{"rest_id":"1",$quoted,"media":[${media("10", "1")}],"legacy":{"full_text":"mine",${quoted.replace("_result", "_x")}}}"""
+        assertEquals("mine", (TweetParser.parse(byId(t), "1") as ParseResult.Found).text)
+        val none = """{"rest_id":"1",$quoted,"media":[${media("10", "1")}]}"""
+        assertNull((TweetParser.parse(byId(none), "1") as ParseResult.Found).text)
+    }
+
     @Test fun ignoresVideosOfReplies() {
         val thread = """{"entries":[${tweet("1", "")},${tweet("3", media("30", "3"))}]}"""
         assertEquals(ParseResult.NoVideo, TweetParser.parse(thread, "1"))

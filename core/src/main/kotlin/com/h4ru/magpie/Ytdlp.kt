@@ -87,6 +87,12 @@ object Ytdlp {
     /** Nothing came because it is on air now. */
     fun onAir(output: String) = "does not pass filter (!is_live)" in output
 
+    const val ON_AIR = "지금 방송 중입니다. 설정에서 '생방송 녹화'를 켜면 받을 수 있습니다"
+    private const val NOT_YET = "아직 시작하지 않은 방송입니다"
+
+    /** Whether what failed with [message] can be downloaded once the broadcast is over. */
+    fun waiting(message: String) = message == ON_AIR || message == NOT_YET
+
     private val RECORDED = Regex("""time=(\d+:\d\d:\d\d)""")
 
     /** How long a recording is by now, from ffmpeg's own progress line. */
@@ -119,7 +125,7 @@ object Ytdlp {
             has("account") && has("terminated", "suspended") -> GONE
             has("NSFW", "authentication is required", "log in", "login", "sign in", "cookies", "account") ->
                 if (site != null) "$site 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
-            has("will begin in", "Premieres in") -> "아직 시작하지 않은 방송입니다"
+            has("will begin in", "Premieres in") -> NOT_YET
             has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
             noVideo(error) -> "이 링크에는 받을 사진이나 영상이 없습니다"
             has("fragment") -> "영상의 일부를 받을 수 없어 멈췄습니다. 잠시 뒤 다시 시도해 주세요"

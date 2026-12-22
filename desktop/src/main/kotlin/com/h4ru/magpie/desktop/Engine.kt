@@ -9,7 +9,7 @@ import com.h4ru.magpie.Updates
 import com.h4ru.magpie.DownloadException
 import com.h4ru.magpie.SaveException
 import com.h4ru.magpie.Pace
-import com.h4ru.magpie.recordings
+import com.h4ru.magpie.mend
 import com.h4ru.magpie.ui.Listener
 import com.h4ru.magpie.Info
 import com.h4ru.magpie.Links
@@ -104,8 +104,7 @@ object Engine {
             }
             val pages = Pages()
             val infos = java.util.concurrent.ConcurrentHashMap<String, Info>()
-            var stopped = false
-            val (code, output) = run(cmd, { p -> if (live) listener.recording { stopped = true; kill(p) } }) { line ->
+            val (code, output) = run(cmd, { p -> if (live) listener.recording { kill(p) } }) { line ->
                 if (pages.take(line)) return@run false
                 if (live) Ytdlp.recorded(line)?.let { listener.state("녹화 중 $it"); return@run false }
                 when (val l = Ytdlp.read(line)) {
@@ -122,12 +121,20 @@ object Engine {
             }
             listener.recording(null)
             listener.progress(null)
-            if (!live && want.live && Ytdlp.onAir(output)) return attempt(url, listener, want, had, useLogin, live = true)
+            if (!live && want.live && Ytdlp.onAir(output)) {
+                if (finished(work).none { !sound || isSound(it) }) return attempt(url, listener, want, had, useLogin, live = true)
+                // The other videos of a list are saved first: the recording may take hours.
+                val first = save(url, id, infos, want, work, had, listener, code != 0)
+                (first.files - had.toSet()).forEach { listener.kept(Desk.look(it.path)) }
+                return try { attempt(url, listener, want, had, useLogin, live = true).let { Saved(first.files + it.files, first.partial || it.partial) } } catch (e: DownloadException) {
+                    System.err.println("recording: ${e.message}")
+                    Saved(first.files, true)
+                }
+            }
             // Stopped by the user, or the broadcast broke off: what is there is kept.
-            if (live && (stopped || code != 0) && finished(work).isEmpty()) for (part in recordings(work)) {
+            if (live) mend(work, sound) { args ->
                 listener.state("녹화한 것을 정리하는 중")
-                val whole = File(work, part.name.removeSuffix(".part"))
-                Ffmpeg.run(listOf("-i", part.path, "-c", "copy", "-bsf:a", "aac_adtstoasc", whole.path)).let { (c, o) -> if (c != 0) { whole.delete(); System.err.println(o) } }
+                Ffmpeg.run(args).let { (c, o) -> if (c != 0) System.err.println(o); c }
             }
             if (live && finished(work).isNotEmpty()) return save(url, id, infos, want, work, had, listener, false)
             val photos = Photos.find(pages.all, url)
@@ -161,7 +168,7 @@ object Engine {
                 }
                 if (!ok && finished(work).isEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
             } else if (!ok && (finished(work).isEmpty() || !useLogin)) throw DownloadException(Ytdlp.explain(output, url, login?.label))
-            if (Ytdlp.onAir(output) && finished(work).isEmpty()) throw DownloadException("지금 방송 중입니다. 설정에서 '생방송 녹화'를 켜면 받을 수 있습니다")
+            if (Ytdlp.onAir(output) && finished(work).isEmpty()) throw DownloadException(Ytdlp.ON_AIR)
             return save(url, id, infos, want, work, had, listener, partial)
         } finally {
             jar.delete()

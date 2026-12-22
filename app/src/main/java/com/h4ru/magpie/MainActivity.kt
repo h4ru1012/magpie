@@ -60,20 +60,19 @@ class MainActivity : ComponentActivity() {
     /** Whether to ask by itself: once for each time it locks, or refusing would only bring the question back. */
     private var asks = true
     private var pasting = false
-    private var exporting = ""
-    private var importing: ((String) -> Unit)? = null
 
+    // Android may end the app while the user looks for a file: what is to be done must not be kept in here.
     private val saver = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) toast(runCatching { contentResolver.openOutputStream(uri, "wt")!!.use { it.write(exporting.toByteArray()) } }.fold({ "백업을 저장했습니다" }, { "저장하지 못했습니다: ${it.message}" }))
+        if (uri != null) toast(runCatching { contentResolver.openOutputStream(uri, "wt")!!.use { it.write(phone.lib.backup().toByteArray()) } }.fold({ "백업을 저장했습니다" }, { "저장하지 못했습니다: ${it.message}" }))
     }
     private val opener = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) runCatching { contentResolver.openInputStream(uri)!!.use { it.bufferedReader().readText() } }.fold({ importing?.invoke(it) }, { toast("읽지 못했습니다: ${it.message}") })
+        if (uri != null) runCatching { contentResolver.openInputStream(uri)!!.use { it.bufferedReader().readText() } }.fold({ phone.lib.importBackup(it) }, { toast("읽지 못했습니다: ${it.message}") })
     }
     private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) runCatching { phone.chooseTree(uri) }.onFailure { toast("이 폴더는 쓸 수 없습니다") } }
     private val notices = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
-    fun export(name: String, text: String) { exporting = text; saver.launch(name) }
-    fun import(then: (String) -> Unit) { importing = then; opener.launch(arrayOf("*/*")) }
+    fun export(name: String) = saver.launch(name)
+    fun import() = opener.launch(arrayOf("*/*"))
 
     override fun onStart() {
         super.onStart()
@@ -146,6 +145,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshLogins()
         if (phone.lib.prefs.lock && locked && asks) { asks = false; unlock { locked = false } }
+        phone.lib.resume()
         phone.scope.launch { phone.lib.subs.look() }
         Updater.back()
         Updater.check(this)

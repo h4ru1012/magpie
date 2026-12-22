@@ -65,8 +65,10 @@ class Phone private constructor(private val app: Context) : Host {
         private set
 
     fun chooseTree(uri: Uri?) {
-        tree?.let { runCatching { app.contentResolver.releasePersistableUriPermission(it, READ_WRITE) } }
         uri?.let { app.contentResolver.takePersistableUriPermission(it, READ_WRITE) }
+        // Files in a folder used before can be opened only as long as that folder is allowed.
+        val used = lib.items.flatMap { it.files }.map { it.at }
+        for (p in app.contentResolver.persistedUriPermissions) if (p.uri != uri && used.none { it.startsWith("${p.uri}/") }) runCatching { app.contentResolver.releasePersistableUriPermission(p.uri, READ_WRITE) }
         tree = uri
         downloads.tree = uri
         settings.edit { putString(TREE, uri?.toString()) }
@@ -79,17 +81,36 @@ class Phone private constructor(private val app: Context) : Host {
     override fun readHistory(): String? = settings.getString(HISTORY, null)
     override fun writeHistory(text: String) = settings.edit { putString(HISTORY, text) }
 
+    private val network = app.getSystemService(ConnectivityManager::class.java)
+
     /** Whether the network now costs nothing. */
-    private fun free(): Boolean = app.getSystemService(ConnectivityManager::class.java).let { it.activeNetwork != null && !it.isActiveNetworkMetered }
+    private fun free(): Boolean = network.activeNetwork != null && !network.isActiveNetworkMetered
+
+    /** Returns when the Wi-Fi is really gone: from one access point to the next there is none for a moment. Without any network nothing is paid, so that may last longer. */
+    private suspend fun untilLost() {
+        var gone = 0
+        while (gone < 15) {
+            delay(2000)
+            gone = if (!lib.prefs.wifi || free()) 0 else gone + if (network.activeNetwork == null) 1 else 5
+        }
+    }
 
     override suspend fun download(item: Item, listener: Listener): Got {
         while (true) {
             while (lib.prefs.wifi && !free()) { listener.progress(null); listener.state("와이파이를 기다리는 중"); delay(3000) }
             var lost = false
+            var stop: (() -> Unit)? = null
+            val ears = object : Listener by listener { override fun recording(stop: (() -> Unit)?) { stopping(stop); listener.recording(stop) }; private fun stopping(s: (() -> Unit)?) { stop = s } }
             try {
                 return coroutineScope {
-                    val watch = launch { while (!lib.prefs.wifi || free()) delay(2000); lost = true; this@coroutineScope.cancel("와이파이가 끊겼습니다") }
-                    get(item, listener).also { watch.cancel() }
+                    val watch = launch {
+                        untilLost()
+                        // What was recorded cannot be had again.
+                        stop?.let { it(); return@launch }
+                        lost = true
+                        this@coroutineScope.cancel("와이파이가 끊겼습니다")
+                    }
+                    get(item, ears).also { watch.cancel() }
                 }
             } catch (e: CancellationException) { currentCoroutineContext().ensureActive(); if (!lost) throw e } // else wait for the next one
         }
@@ -165,14 +186,14 @@ class Phone private constructor(private val app: Context) : Host {
                 files.forEach { r -> all += had.firstOrNull { downloads.same(Uri.parse(it.at), r.file) } ?: look(downloads.save(r, item.want.hidden).also { new += it }.toString()) }
                 saved = true
             } finally { if (!saved) new.forEach(downloads::delete) }
-            got = all
+            new.forEach { listener.kept(look(it.toString())) } // more may come, and that may fail
+            got = got + all
         }
         return Got(got, partial)
     }
 
     override suspend fun ask(url: String, options: List<String>): String = sites.ask(url, options)
     override suspend fun askGallery(url: String, options: List<String>): String = sites.askGallery(url, options)
-    override suspend fun saved(): List<Kept> = withContext(Dispatchers.IO) { downloads.all().map { look(it.toString()) } }
     override suspend fun hash(file: Kept): String? = downloads.hash(Uri.parse(file.at))
     override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String> { sites.prepare(); return Ffmpeg.run(app, args, line) }
     override fun workDir() = File(app.cacheDir, "make/${UUID.randomUUID()}").apply { mkdirs() }
@@ -222,8 +243,8 @@ class Phone private constructor(private val app: Context) : Host {
     override fun copy(text: String) = app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, text))
     override fun paste(): String? = app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
 
-    override fun export(name: String, text: String) { screen?.export(name, text) }
-    override fun import(then: (String) -> Unit) { screen?.import(then) }
+    override fun export(name: String) { screen?.export(name) }
+    override fun import() { screen?.import() }
 
     fun sharing(files: List<Kept>): Intent {
         val uris = files.map { Uri.parse(it.at) }
@@ -281,7 +302,7 @@ class Phone private constructor(private val app: Context) : Host {
     override fun actions(item: Item): List<Action> {
         val inside = item.files.any { downloads.hidden(it.at) != null }
         return listOf(
-            Action("공유") { show(sharing(item.files.filter(::exists))) },
+            Action("공유") { item.files.filter(::exists).let { if (it.isEmpty()) say("파일을 옮겼거나 지웠습니다") else show(sharing(it)) } },
             Action(if (inside) "갤러리로 꺼내기" else "비공개로 옮기기", more = true) { move(item, !inside) },
         )
     }
@@ -293,13 +314,14 @@ class Phone private constructor(private val app: Context) : Host {
         item.makingJob = scope.launch {
             try {
                 var left = 0
-                val moved = item.files.map { f ->
-                    if (!exists(f) || (downloads.hidden(f.at) != null) == hide) return@map f
+                for (f in item.files) {
+                    if (!exists(f) || (downloads.hidden(f.at) != null) == hide) continue
                     val new = withPath(f) { look(downloads.save(Ready(File(it), f.name, ""), hide).toString()) }
+                    // Kept in the list one by one: the next one may fail.
+                    lib.change(item) { files = files.map { if (it.at == f.at) new.copy(made = f.made) else it } }
                     if (!delete(f)) left++
-                    new.copy(made = f.made)
                 }
-                lib.change(item) { files = moved; want = want.copy(hidden = hide) }
+                lib.change(item) { want = want.copy(hidden = hide) }
                 say(if (left > 0) "옮겼지만 원래 파일 ${left}개를 지우지 못했습니다" else if (hide) "비공개로 옮겼습니다. 앱을 지우면 이 파일도 사라집니다" else "갤러리로 옮겼습니다")
             } catch (e: CancellationException) { throw e } catch (e: Exception) { say("옮기지 못했습니다: ${e.message}") } finally { item.making = null }
         }

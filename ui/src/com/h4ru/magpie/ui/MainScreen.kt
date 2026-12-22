@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -119,11 +120,11 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
         shell.viewing?.let { (item, index) -> Viewer(lib, item, index) { shell.viewing = null } }
     }
 
-    if (lib.asking.isNotEmpty()) WantDialog(lib, lib.asking, { lib.asking = emptyList() }) { links, w -> lib.asking = emptyList(); lib.take(links, w) }
+    lib.asking.let { asking -> if (asking.isNotEmpty()) key(asking) { WantDialog(lib, asking, lib::asked) { links, w -> lib.asked(); lib.take(links, w) } } }
     lib.again?.let { (links, want) ->
         Ask("전에 받은 링크입니다", if (links.size == 1) "파일이 아직 있습니다. 하나 더 받을까요?" else "${links.size}개는 전에 받았고 파일이 아직 있습니다. 하나씩 더 받을까요?", "다시 받기", { lib.again = null }) { lib.again = null; lib.add(links, want) }
     }
-    lib.items.firstOrNull { it.choice != null }?.let { item -> item.choice?.let { PickDialog(lib.host, item.shown, it) } }
+    lib.items.firstOrNull { it.choice != null }?.let { item -> item.choice?.let { PickDialog(lib.host, item.shown, it) { item.job?.cancel() } } }
     shell.dialog?.invoke()
 }
 
@@ -252,7 +253,7 @@ private fun TagDialog(lib: Library, item: Item, onClose: () -> Unit) {
 
 /** The files of a post, of which the user keeps some. */
 @Composable
-private fun PickDialog(host: Host, title: String, choice: Choice) {
+private fun PickDialog(host: Host, title: String, choice: Choice, onCancel: () -> Unit) {
     val p = LocalPalette.current
     var on by remember(choice) { mutableStateOf(choice.files.toSet()) }
     AlertDialog(
@@ -271,7 +272,10 @@ private fun PickDialog(host: Host, title: String, choice: Choice) {
             }
         },
         confirmButton = { TextButton({ choice.answer.complete(choice.files.filter { it in on }) }, enabled = on.isNotEmpty()) { Text("${on.size}개 저장", fontWeight = FontWeight.Bold) } },
-        dismissButton = { TextButton({ on = if (on.size == choice.files.size) emptySet() else choice.files.toSet() }) { Text(if (on.size == choice.files.size) "모두 풀기" else "모두 고르기") } },
+        dismissButton = {
+            TextButton(onCancel) { Text("취소") }
+            TextButton({ on = if (on.size == choice.files.size) emptySet() else choice.files.toSet() }) { Text(if (on.size == choice.files.size) "모두 풀기" else "모두 고르기") }
+        },
     )
 }
 
@@ -297,7 +301,7 @@ private fun Viewer(lib: Library, item: Item, first: Int, onClose: () -> Unit) {
                     pic?.let { Image(it, file.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                 }
                 Kind.TEXT -> TextButton({ lib.host.open(file) }) { Text("글 열기", color = Color.White) }
-                else -> androidx.compose.runtime.key(file) { lib.host.Player(file, Modifier.fillMaxSize()) }
+                else -> key(file) { lib.host.Player(file, Modifier.fillMaxSize()) }
             }
         }
     }

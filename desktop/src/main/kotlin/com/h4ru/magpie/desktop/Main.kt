@@ -94,7 +94,7 @@ fun main(args: Array<String>) {
             LaunchedEffect(Unit) { showInTaskbar(window) }
             LaunchedEffect(front) { if (front > 0) { if (window.isMinimized) window.isMinimized = false; window.toFront(); window.requestFocus() } }
         }
-        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Local.start(::show) } }
+        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Local.start(::show) { javax.swing.SwingUtilities.invokeLater(::quit) } } }
         LaunchedEffect(Unit) { Updater.watch() }
         LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Desk.watchClipboard() } }
         LaunchedEffect(Unit) { while (true) { withContext(Dispatchers.Default) { Desk.lib.subs.look() }; delay(10 * 60_000L) } }
@@ -191,7 +191,7 @@ private fun SettingsPage(shell: Shell, onBack: () -> Unit) {
             IconButton(onBack) { Icon(Icons.Back, "뒤로", Modifier.size(22.dp)) }
             Text("설정", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        note?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontSize = 13.sp) }
+        listOfNotNull(note, Desk.note).forEach { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontSize = 13.sp) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             SettingTitle("받기")
             WantSettings(prefs)

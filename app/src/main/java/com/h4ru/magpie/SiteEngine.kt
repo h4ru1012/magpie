@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -32,12 +33,13 @@ class SiteEngine(context: Context) {
     private val setup = Mutex()
     private var ready = false
 
-    /** Downloads into a private folder, hands the files to [store], then removes the folder. True when something of the post did not come. */
+    /** Downloads into a private folder, hands the files to [store], in two parts when one of them is a broadcast, then removes the folder. True when something of the post did not come. */
     suspend fun download(url: String, want: Want, listener: Listener, store: suspend (List<Ready>) -> Unit): Boolean {
         prepare(listener)
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (TweetParser.tweetId(url) != null && Session.loggedIn()) {
-            try { return attempt(url, want, false, listener, store) } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
+            try { return attempt(url, want, false, listener, store) } catch (e: SaveException) { throw e } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
+            delay(Pace.wait(System.currentTimeMillis()))
         }
         return attempt(url, want, true, listener, store)
     }
@@ -94,14 +96,28 @@ class SiteEngine(context: Context) {
             }
             listener.recording(null)
             listener.progress(null)
-            if (skipped && want.live) return attempt(url, want, useLogin, listener, store, live = true)
-            if (skipped && finished(work).isEmpty()) throw ExtractException("지금 방송 중입니다. 설정에서 '생방송 녹화'를 켜면 받을 수 있습니다")
+            val other = Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url)
+            suspend fun keep(found: List<File>) {
+                val files = if (want.pick && found.size > 1) listener.choose(found) else found
+                listener.state("저장하는 중")
+                listener.progress(null)
+                store(withContext(Dispatchers.IO) { ready(files, infos, other, want, work) })
+            }
+            if (skipped && want.live) {
+                // The other videos of a list are saved first: the recording may take hours.
+                val here = whole(work, sound)
+                if (here.isEmpty()) return attempt(url, want, useLogin, listener, store, live = true)
+                keep(here)
+                return try { attempt(url, want, useLogin, listener, store, live = true) || error != null } catch (e: ExtractException) {
+                    Log.w("Magpie", "recording: ${e.message}")
+                    true
+                }
+            }
+            if (skipped && finished(work).isEmpty()) throw ExtractException(Ytdlp.ON_AIR)
             // Stopped by the user, or the broadcast broke off: what is there is kept.
-            if (live && finished(work).isEmpty()) for (part in recordings(work)) {
+            if (live) mend(work, sound) { args ->
                 listener.state("녹화한 것을 정리하는 중")
-                val whole = File(work, part.name.removeSuffix(".part"))
-                val (code, said) = Ffmpeg.run(app, listOf("-i", part.path, "-c", "copy", "-bsf:a", "aac_adtstoasc", whole.path))
-                if (code != 0) { whole.delete(); Log.w("Magpie", said.takeLast(1500)) }
+                Ffmpeg.run(app, args).let { (code, said) -> if (code != 0) Log.w("Magpie", said.takeLast(1500)); code }
             }
             if (live && finished(work).isNotEmpty()) error = null
             // The video is worth more than its subtitles.
@@ -145,13 +161,9 @@ class SiteEngine(context: Context) {
                 if (!ok && finished(work).isEmpty()) throw ExtractException(Gallery.explain(said, site.takeIf { linked == null }) ?: Ytdlp.explain(error.orEmpty(), url, site))
             } else if (!ok && finished(work).isEmpty()) throw ExtractException(Ytdlp.explain(error.orEmpty(), url, site))
 
-            var files = withContext(Dispatchers.IO) { withoutCopies(finished(work).filter { !sound || isSound(it) }) }.filter { Downloads.mime(it.name) != null }
+            val files = whole(work, sound)
             if (files.isEmpty()) throw ExtractException(if (sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다")
-            if (want.pick && files.size > 1) files = listener.choose(files)
-            listener.state("저장하는 중")
-            listener.progress(null)
-            val other = Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url)
-            store(withContext(Dispatchers.IO) { ready(files, infos, other, want, work) })
+            keep(files)
             return partial
         } finally {
             quit(id)
@@ -159,6 +171,8 @@ class SiteEngine(context: Context) {
             cookies.delete()
         }
     }
+
+    private suspend fun whole(work: File, sound: Boolean) = withContext(Dispatchers.IO) { withoutCopies(finished(work).filter { !sound || isSound(it) }) }.filter { Downloads.mime(it.name) != null }
 
     /** Ends yt-dlp and the ffmpeg it started, which would go on without it. The folder named [id] is in the command line of both. */
     private fun quit(id: String) {

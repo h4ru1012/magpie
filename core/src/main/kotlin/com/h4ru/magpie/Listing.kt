@@ -4,8 +4,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** What is behind a link, told before anything is downloaded. */
-class Listing(val title: String, /** Empty for a single post. */ val entries: List<Entry>, /** Roughly how many bytes each height takes, tallest first. */ val sizes: Map<Int, Long>, val sound: Long, val seconds: Int) {
-    class Entry(val url: String, val title: String, val seconds: Int)
+class Listing(val title: String, /** Empty for a single post. */ val entries: List<Entry>, /** Roughly how many bytes each height takes, tallest first. */ val sizes: Map<Int, Long>, val sound: Long, val seconds: Int, /** The limit it was asked with counts files and not posts. */ private val byFile: Boolean = false) {
+    /** [group]: an account's page has several lists. [waits]: a broadcast that is on air or has not begun. */
+    class Entry(val url: String, val title: String, val seconds: Int, val group: Int = 0, val waits: Boolean = false)
+
+    /**
+     * Entries that are not among the keys [seen], when at most [most] of each list were asked for. When a post is
+     * deleted an old one moves up into a list that was cut off: what comes after the last one seen is old.
+     */
+    fun unseen(seen: Collection<String>, most: Int): List<Entry> = entries.groupBy { it.group }.values.flatMap { list ->
+        val known = list.map { Links.key(it.url) in seen }
+        val last = known.lastIndexOf(true)
+        val whole = !byFile && list.size < most
+        list.filterIndexed { i, _ -> !known[i] && (whole || last < 0 || i < last) }
+    }
 
     /** Bytes for at most [height] lines, null when the site does not tell. */
     fun size(height: Int?): Long? = (sizes.entries.firstOrNull { height == null || it.key <= height } ?: sizes.entries.lastOrNull())?.value?.takeIf { it > 0 }
@@ -50,18 +62,18 @@ class Listing(val title: String, /** Empty for a single post. */ val entries: Li
                 val text = listOf("content", "text", "description", "title").map(::s).firstOrNull { it.isNotBlank() }?.replace('\n', ' ')
                 out += Entry(url, (if (name.isEmpty()) "" else "@$name  ") + (text ?: url), 0)
             }
-            return Listing(who, out.distinctBy { it.url }, emptyMap(), 0, 0)
+            return Listing(who, out.distinctBy { it.url }, emptyMap(), 0, 0, true)
         }
 
         /** An account's page has its videos, shorts and streams as lists inside the list. */
-        private fun collect(o: JSONObject, out: MutableList<Entry>) {
+        private fun collect(o: JSONObject, out: MutableList<Entry>, group: Int = 0) {
             val all = o.optJSONArray("entries") ?: return
             for (i in 0 until all.length()) {
                 val e = all.optJSONObject(i) ?: continue
-                if (e.has("entries")) { collect(e, out); continue }
+                if (e.has("entries")) { collect(e, out, i + 1); continue }
                 // Without a link of its own it is a part of one post.
                 val url = e.optString("url").takeIf { Links.host(it) != null && e.optString("_type").startsWith("url") } ?: continue
-                out += Entry(url, e.opt("title")?.takeIf { it != JSONObject.NULL }?.toString() ?: url, e.optDouble("duration", 0.0).let { if (it.isNaN()) 0 else it.toInt() })
+                out += Entry(url, e.opt("title")?.takeIf { it != JSONObject.NULL }?.toString() ?: url, e.optDouble("duration", 0.0).let { if (it.isNaN()) 0 else it.toInt() }, group, e.optString("live_status") in setOf("is_live", "is_upcoming"))
             }
         }
 

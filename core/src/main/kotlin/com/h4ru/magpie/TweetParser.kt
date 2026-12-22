@@ -105,22 +105,23 @@ object TweetParser {
         )
     }
 
+    /** The words of a tweet that is quoted in this one are somebody else's. */
     private fun firstString(o: JSONObject, key: String): String? {
         var hit: String? = null
-        walk(o) { if (hit == null) hit = (it.opt(key) as? String)?.ifEmpty { null } }
+        walk(o, { it.startsWith("quoted") || it.startsWith("retweeted") }) { if (hit == null) hit = (it.opt(key) as? String)?.ifEmpty { null } }
         return hit
     }
 
-    private fun walk(node: Any?, visit: (JSONObject) -> Unit) {
+    private fun walk(node: Any?, skip: (String) -> Boolean = { false }, visit: (JSONObject) -> Unit) {
         when (node) {
             is JSONObject -> {
                 visit(node)
-                for (k in node.keys()) walk(node.opt(k), visit)
+                for (k in node.keys()) if (!skip(k)) walk(node.opt(k), skip, visit)
             }
-            is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i), visit)
+            is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i), skip, visit)
             // Video cards carry their media as JSON inside a string.
             is String -> if (node.startsWith("{") && "video_info" in node) {
-                try { walk(JSONObject(node), visit) } catch (_: Exception) { }
+                try { walk(JSONObject(node), skip, visit) } catch (_: Exception) { }
             }
         }
     }

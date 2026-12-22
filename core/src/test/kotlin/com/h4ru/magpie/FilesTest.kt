@@ -4,6 +4,9 @@ import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
 import org.junit.Test
 
 class FilesTest {
@@ -14,6 +17,30 @@ class FilesTest {
             val files = listOf("1" to a, "2" to a.copyOf().also { it[19_999] = 1 }, "3" to a, "4" to ByteArray(5))
                 .map { (n, b) -> dir.resolve(n).apply { writeBytes(b) } }
             assertEquals(listOf("1", "2", "4"), withoutCopies(files).map { it.name })
+        } finally { dir.deleteRecursively() }
+    }
+
+    /** Runs what never really waits. */
+    private fun now(block: suspend () -> Unit) {
+        var end: Result<Unit>? = null
+        block.startCoroutine(Continuation(EmptyCoroutineContext) { end = it })
+        end!!.getOrThrow()
+    }
+
+    @Test fun aStoppedRecordingBecomesAWholeFile() {
+        val dir = Files.createTempDirectory("magpie").toFile()
+        fun fresh(vararg names: String) { dir.listFiles()!!.forEach { it.delete() }; names.forEach { dir.resolve(it).writeText("x") } }
+        // Stands for ffmpeg: [copies] says whether the sound can stay as it is.
+        fun run(sound: Boolean, copies: Boolean) = now { mend(dir, sound) { args -> java.io.File(args.last()).writeText("y"); if (copies || "copy" !in args) 0 else 1 } }
+        try {
+            fresh("Youtube_a_00001.mp4.part"); run(false, true)
+            assertEquals(listOf("Youtube_a_00001.mp4"), finished(dir).map { it.name })
+            for (copies in listOf(true, false)) {
+                fresh("Youtube_a_00001.mp4.part", "Youtube_a_00001.jpg"); run(true, copies)
+                assertEquals(listOf("Youtube_a_00001.m4a"), finished(dir).filter(::isSound).map { it.name })
+            }
+            fresh("Youtube_a_00001.mp4"); run(true, true)
+            assertEquals(1, finished(dir).count(::isSound))
         } finally { dir.deleteRecursively() }
     }
 

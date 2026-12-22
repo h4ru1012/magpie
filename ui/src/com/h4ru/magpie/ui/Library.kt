@@ -59,6 +59,8 @@ class Item(val url: String, want: Want) {
     var tags by mutableStateOf<List<String>>(emptyList())
     /** When it was added, 0 when not known (before 0.7). */
     var added = 0L
+    /** From a subscription: nobody may be there to try again. */
+    var auto = false
     var stop by mutableStateOf<(() -> Unit)?>(null)
     var choice by mutableStateOf<Choice?>(null)
     var job: Job? = null
@@ -100,8 +102,6 @@ interface Host {
 
     fun look(at: String): Kept
     fun exists(file: Kept): Boolean
-    /** Everything in the save folder. */
-    suspend fun saved(): List<Kept>
     /** The same for files with the same content, null when it cannot be read. */
     suspend fun hash(file: Kept): String?
     /** Whether [delete] only moves to the recycle bin. */
@@ -117,9 +117,10 @@ interface Host {
     fun browse(url: String)
     fun copy(text: String)
     fun paste(): String?
-    /** Lets the user say where to write [text] to, or read it from. */
-    fun export(name: String, text: String)
-    fun import(then: (String) -> Unit)
+    /** Lets the user say where to write [Library.backup] to. */
+    fun export(name: String)
+    /** Lets the user choose a file for [Library.importBackup]. */
+    fun import()
     suspend fun picture(file: Kept, size: Int): ImageBitmap?
     /** For a file that is not saved yet. */
     suspend fun picture(file: File, size: Int): ImageBitmap?
@@ -172,15 +173,20 @@ class Library(val host: Host) {
     private val slots = Slots { prefs.parallel } // sites block who asks for much at once
 
     /** Links that wait until the user has said how to download them. */
-    var asking by mutableStateOf<List<String>>(emptyList())
+    val asking get() = asks.firstOrNull().orEmpty()
+    private var asks by mutableStateOf<List<List<String>>>(emptyList())
     /** Links that were downloaded before, and how they were to be downloaded now. */
     var again by mutableStateOf<Pair<List<String>, Want>?>(null)
+
+    /** One question after the other: a new one must not push out the one on the screen. */
+    @Synchronized fun ask(links: List<String>) { if (links !in asks) asks = asks + listOf(links) }
+    @Synchronized fun asked() { asks = asks.drop(1) }
 
     /** False when there is no link in [text]. */
     fun offer(text: String, ask: Boolean = prefs.ask): Boolean {
         val links = Links.list(text)
         if (links.isEmpty()) return false
-        if (ask || links.size == 1 && Links.isList(links[0])) asking = links else take(links, prefs.want)
+        if (ask || links.size == 1 && Links.isList(links[0])) ask(links) else take(links, prefs.want)
         return true
     }
 
@@ -195,16 +201,20 @@ class Library(val host: Host) {
         items.any { it.key == key && it.sound == want.sound && !it.want.cut && !want.cut && !it.running && it.error == null && !it.partial && it.files.any(host::exists) }
     }
 
-    fun add(links: List<String>, want: Want) = links.asReversed().forEach { link ->
+    fun add(links: List<String>, want: Want, auto: Boolean = false) = links.asReversed().forEach { link ->
         val key = Links.key(link)
         val old = items.firstOrNull { it.key == key && it.sound == want.sound && it.want.from == want.from && it.want.to == want.to && (it.running || it.error != null || it.partial) }
         if (old?.running == true) return@forEach
         // A try that failed goes on where it was.
         if (old != null) { items.remove(old); old.want = want }
         val item = old ?: Item(link, want).apply { added = System.currentTimeMillis() }
+        item.auto = auto
         items.add(0, item)
         start(item)
     }
+
+    /** Starts again what subscriptions were downloading when the app was ended. */
+    fun resume() = items.filter { it.auto && it.error == CUT }.forEach(::start)
 
     fun start(item: Item) {
         if (item.running) return
@@ -269,7 +279,7 @@ class Library(val host: Host) {
         host.say("지우지 못한 파일이 있습니다")
     }
 
-    fun clear() { items.removeAll { !it.running && !it.fav }; save() }
+    fun clear() { items.removeAll { !it.running && !it.fav && it.making == null }; save() }
 
     fun cancelAll() = items.forEach { it.job?.cancel(); it.makingJob?.cancel() }
 
@@ -281,8 +291,8 @@ class Library(val host: Host) {
 
     private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial)
         // Read again only when the app was closed in the middle.
-        .put("error", if (i.running) "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요" else i.error)
-        .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added)
+        .put("error", if (i.running) CUT else i.error)
+        .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added).put("auto", i.auto)
         .put("files", JSONArray(i.files.map(Kept::json)))
 
     fun restore() {
@@ -301,6 +311,7 @@ class Library(val host: Host) {
             partial = o.optBoolean("partial")
             fav = o.optBoolean("fav")
             added = o.optLong("added")
+            auto = o.optBoolean("auto")
             tags = strings(o.optJSONArray("tags"))
             files = o.optJSONArray("files")?.let { a -> (0 until a.length()).mapNotNull { file(a.opt(it)) } }.orEmpty()
         }
@@ -316,6 +327,7 @@ class Library(val host: Host) {
 
     companion object {
         const val PARTIAL = "일부는 받지 못했습니다"
+        private const val CUT = "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요"
         private val RETRY = listOf(1, 5, 20)
     }
 }

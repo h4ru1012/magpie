@@ -225,7 +225,22 @@ unsafe extern "system" fn close_window(w: HWND, pids: LPARAM) -> BOOL {
     true.into()
 }
 
-/// Asks the windows to close, the same as clicking their X, and waits for the programs to end.
+/// Asks the app itself to end. With its tray icon on, closing the window would only hide it.
+fn ask_to_quit() -> Option<()> {
+    use std::io::{Read, Write};
+    let text = std::fs::read_to_string(data_dir().join("instance.json")).ok()?;
+    let after = |key: &str| text.split_once(&format!("\"{key}\":")).map(|(_, v)| v.trim_start());
+    let port: u16 = after("port")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    let token = after("token")?.strip_prefix('"')?.split('"').next()?;
+    let limit = Duration::from_secs(1);
+    let mut s = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), limit).ok()?;
+    s.set_read_timeout(Some(limit)).ok()?;
+    write!(s, "POST /quit HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Magpie: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").ok()?;
+    s.read(&mut [0u8; 64]).ok()?;
+    Some(())
+}
+
+/// Asks the app and its windows to close and waits for the programs to end.
 pub fn close(dirs: &[PathBuf], limit: Duration) -> bool {
     let end = Instant::now() + limit;
     loop {
@@ -236,6 +251,7 @@ pub fn close(dirs: &[PathBuf], limit: Duration) -> bool {
         if Instant::now() > end {
             return false;
         }
+        ask_to_quit();
         // Again each time: an app that was still starting shows its window late.
         unsafe {
             let _ = EnumWindows(Some(close_window), LPARAM(&pids as *const Vec<u32> as isize));
@@ -278,6 +294,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(data.join(r"tools\yt-dlp.exe")).unwrap(), "tool");
         assert_eq!(std::fs::read_to_string(data.join("settings.properties")).unwrap(), "saveDir=x");
         assert!(!data.with_file_name("Magpie.keep").exists());
+    }
+
+    /// Needs the app running with a LOCALAPPDATA of its own, which this test gets too.
+    #[test]
+    #[ignore]
+    fn the_app_ends_when_asked() {
+        ask_to_quit().unwrap();
     }
 
     /// Writes and removes the entry in the installed-apps list: not on a PC that has Magpie.

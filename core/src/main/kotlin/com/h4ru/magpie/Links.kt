@@ -69,6 +69,11 @@ object Links {
     /** Whether [url] is known to be a whole account or playlist and not one post. */
     fun isList(url: String): Boolean = plain(url).let { u -> LISTS.any { it.matches(u) } }
 
+    private val GROWING = Regex("""(?:youtube\.com/playlist\?(?!(?:.*&)?list=UU).*|soundcloud\.com/[^/?#]+/sets/.+|vimeo\.com/(?:showcase|album)/.+)""", RegexOption.IGNORE_CASE)
+
+    /** Lists whose new posts usually come last. An account's own page, and YouTube's list of all uploads, begin with the newest. */
+    fun growsAtEnd(url: String): Boolean = GROWING.matches(plain(url))
+
     /** Without the punctuation of the sentence around it. A bracket that was opened inside the link belongs to it. */
     private fun bare(link: String): String {
         var l = link

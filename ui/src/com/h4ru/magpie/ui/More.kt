@@ -34,9 +34,11 @@ import com.h4ru.magpie.Listing
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.Ytdlp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -105,14 +107,19 @@ class Subs(private val lib: Library) {
         try {
             for (s in which) {
                 try {
-                    val found = lib.list(s.url, 30)
+                    val most = if (Links.growsAtEnd(s.url)) 5000 else 30
+                    val found = lib.list(s.url, most)
+                    if (found.entries.isEmpty() && s.seen.isEmpty() && !Links.isList(s.url)) throw DownloadException("계정이나 재생목록 주소가 아닙니다. 빼고 다시 넣어 주세요")
                     if (found.title.isNotBlank()) s.title = found.title
-                    val keys = found.entries.map { Links.key(it.url) }
+                    // What was on air the last time may be there now.
+                    val waited = lib.items.filter { !it.running && Ytdlp.waiting(it.error.orEmpty()) }.map { it.key }.toSet()
+                    val seen = s.seen.toSet() - waited
                     // The first look only learns what is old.
-                    val new = if (s.seen.isEmpty()) emptyList() else found.entries.filter { Links.key(it.url) !in s.seen }
-                    s.seen = (keys + s.seen).distinct().take(500).ifEmpty { listOf("-") }
+                    val new = if (s.seen.isEmpty()) emptyList() else found.unseen(seen, most).filter { !it.waits }
+                    val keys = found.entries.filter { !it.waits }.map { Links.key(it.url) }
+                    s.seen = (keys + seen).distinct().take(keys.size + 500).ifEmpty { listOf("-") }
                     s.error = null
-                    lib.add(new.map { it.url }.filterNot { lib.has(it, s.want) }, s.want)
+                    lib.add(new.map { it.url }.filterNot { lib.has(it, s.want) }, s.want, auto = true)
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { s.error = e.message ?: "$e" }
                 s.looked = System.currentTimeMillis()
                 save()
@@ -167,7 +174,7 @@ fun SavedOnXDialog(lib: Library, onClose: () -> Unit) {
     val p = LocalPalette.current
     var name by remember { mutableStateOf("") }
     val handle = name.trim().removePrefix("@")
-    fun go(url: String) { lib.asking = listOf(url); onClose() }
+    fun go(url: String) { lib.ask(listOf(url)); onClose() }
     AlertDialog(
         onClose, containerColor = p.back,
         title = { Text("X 북마크·좋아요 받기", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
@@ -186,17 +193,17 @@ fun SavedOnXDialog(lib: Library, onClose: () -> Unit) {
     )
 }
 
-/** Files with the same content, more than one of each. */
+/** Files with the same content, more than one of each. Only what is in the list: the save folder may hold files that are none of this app's. */
 @Composable
 fun CopiesDialog(lib: Library, onClose: () -> Unit) {
     val p = LocalPalette.current
     var groups by remember { mutableStateOf<List<List<Kept>>?>(null) }
     LaunchedEffect(Unit) {
-        val listed = lib.items.flatMap { it.files }.map { it.at }.toSet()
-        groups = lib.host.saved().filter { it.bytes > 0 }.groupBy { it.bytes }.values.filter { it.size > 1 }
+        val listed = lib.items.flatMap { it.files }.distinctBy { it.at }
+        groups = withContext(Dispatchers.IO) { listed.filter { it.bytes > 0 && lib.host.exists(it) } }.groupBy { it.bytes }.values.filter { it.size > 1 }
             .flatMap { same -> same.groupBy { lib.host.hash(it) }.filterKeys { it != null }.values.filter { it.size > 1 } }
-            // The first one stays: rather one that the list knows, with the shortest name.
-            .map { g -> g.sortedWith(compareBy({ it.at !in listed }, { it.name.length }, { it.name })) }
+            // The first one stays: the one with the shortest name.
+            .map { g -> g.sortedWith(compareBy({ it.name.length }, { it.name })) }
     }
     val extra = groups?.flatMap { it.drop(1) }.orEmpty()
     fun clean() {
@@ -215,7 +222,7 @@ fun CopiesDialog(lib: Library, onClose: () -> Unit) {
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 when {
-                    groups == null -> Text("저장한 파일을 비교하는 중", color = p.muted, fontSize = 14.sp)
+                    groups == null -> Text("목록에 있는 파일을 비교하는 중", color = p.muted, fontSize = 14.sp)
                     extra.isEmpty() -> Text("내용이 같은 파일이 없습니다", fontSize = 14.sp)
                     else -> {
                         Text("내용이 똑같은 파일을 하나씩만 남기고 ${extra.size}개(${sizeText(extra.sumOf { it.bytes })})를 ${if (lib.host.trash) "휴지통으로 보냅니다" else "지웁니다. 되돌릴 수 없습니다"}.", fontSize = 14.sp)
@@ -250,6 +257,9 @@ fun Library.restoreBackup(text: String): Int? {
     return new.size
 }
 
+/** Reads a backup and says how that went. */
+fun Library.importBackup(text: String) = host.say(restoreBackup(text)?.let { "백업을 불러왔습니다. 목록에 ${it}개를 더했습니다" } ?: "까치 백업 파일이 아닙니다")
+
 /** What both settings pages say about the list. */
 @Composable
 fun ListSettings(lib: Library, shell: Shell) {
@@ -257,9 +267,7 @@ fun ListSettings(lib: Library, shell: Shell) {
     SettingRow("구독", if (lib.subs.all.isEmpty()) "새로 올라오면 저절로 받기" else "${lib.subs.all.size}개") { show { SubsDialog(lib, it) } }
     SettingRow("받은 통계") { show { StatsDialog(lib.items, it) } }
     SettingRow("같은 파일 정리") { show { CopiesDialog(lib, it) } }
-    SettingRow("백업 만들기", "설정·목록·구독 (로그인과 파일은 빼고)") { lib.host.export("magpie-backup.json", lib.backup()) }
-    SettingRow("백업 불러오기") {
-        lib.host.import { text -> lib.host.say(lib.restoreBackup(text)?.let { "백업을 불러왔습니다. 목록에 ${it}개를 더했습니다" } ?: "까치 백업 파일이 아닙니다") }
-    }
-    SettingRow("받은 목록 비우기", "즐겨찾기와 파일은 남습니다", enabled = lib.items.any { !it.running && !it.fav }) { lib.clear() }
+    SettingRow("백업 만들기", "설정·목록·구독 (로그인과 파일은 빼고)") { lib.host.export("magpie-backup.json") }
+    SettingRow("백업 불러오기") { lib.host.import() }
+    SettingRow("받은 목록 비우기", "즐겨찾기와 파일은 남습니다", enabled = lib.items.any { !it.running && !it.fav && it.making == null }) { lib.clear() }
 }

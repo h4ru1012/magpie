@@ -90,7 +90,12 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
     var chosen by remember { mutableStateOf<Set<String>>(emptySet()) }
     val a = Want.seconds(from)
     val b = Want.seconds(to)
-    val wrong = from.isNotBlank() && a == null || to.isNotBlank() && b == null || b != null && b <= (a ?: 0)
+    val entries = listing?.entries.orEmpty()
+    // A whole account must not come because its list was not there yet.
+    val list = url?.let(Links::isList) == true
+    val cutting = links.size == 1 && entries.isEmpty() && !list
+    val wrong = cutting && (from.isNotBlank() && a == null || to.isNotBlank() && b == null || b != null && b <= (a ?: 0))
+    val can = !wrong && if (entries.isEmpty()) !list else chosen.isNotEmpty()
 
     LaunchedEffect(url) {
         // X: nothing to learn that would be worth another question to it.
@@ -99,10 +104,10 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
         why = null
         try {
             listing = lib.list(u, 300)
+            if (list && listing?.entries.isNullOrEmpty()) why = "여기에는 고를 것이 없습니다"
         } catch (e: CancellationException) { throw e } catch (e: Exception) { why = e.message } finally { looking = false }
     }
-    val entries = listing?.entries.orEmpty()
-    fun start() { if (!wrong && !(entries.isNotEmpty() && chosen.isEmpty())) onStart(if (entries.isEmpty()) url?.let(::listOf) ?: links else entries.map { it.url }.filter { it in chosen }, want.copy(from = a, to = b)) }
+    fun start() { if (can) onStart(if (entries.isEmpty()) url?.let(::listOf) ?: links else entries.map { it.url }.filter { it in chosen }, if (cutting) want.copy(from = a, to = b) else want) }
     fun size(h: Int?) = listing?.size(h)?.let { " · 약 ${sizeText(it)}" }.orEmpty()
 
     AlertDialog(
@@ -126,7 +131,7 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
                         SettingSwitch("여러 개면 골라서 저장", "그림을 보고 고릅니다", want.pick) { want = want.copy(pick = !want.pick) }
                     }
                     SettingSwitch("글 내용도 저장", "텍스트 파일", want.text) { want = want.copy(text = !want.text) }
-                    if (links.size == 1 && entries.isEmpty()) {
+                    if (cutting) {
                         Text("구간만 받기", Modifier.padding(start = 20.dp, top = 12.dp, bottom = 6.dp), fontSize = 15.sp)
                         Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                             Field(from, { from = it }, "처음", Modifier.weight(1f), 44, ImeAction.Next)
@@ -150,7 +155,7 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
                 }
             }
         },
-        confirmButton = { TextButton(::start, enabled = !wrong && !(entries.isNotEmpty() && chosen.isEmpty())) { Text(if (entries.isEmpty()) "받기" else "${chosen.size}개 받기", fontWeight = FontWeight.Bold) } },
+        confirmButton = { TextButton(::start, enabled = can) { Text(if (entries.isEmpty()) "받기" else "${chosen.size}개 받기", fontWeight = FontWeight.Bold) } },
         dismissButton = { TextButton(onCancel) { Text("취소") } },
     )
 }

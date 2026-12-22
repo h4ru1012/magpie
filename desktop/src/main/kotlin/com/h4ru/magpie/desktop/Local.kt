@@ -15,8 +15,8 @@ import java.util.concurrent.Executors
 import org.json.JSONObject
 
 /**
- * Listens on this computer only: for the browser extension, and for a second start of the app,
- * which only brings the window of the first one to the front.
+ * Listens on this computer only: for the browser extension, for a second start of the app,
+ * which only brings the window of the first one to the front, and for the installer, which has to close it.
  */
 object Local {
     /** Known to the extension. */
@@ -34,17 +34,17 @@ object Local {
         c.responseCode == 200
     }.getOrDefault(false)
 
-    fun start(show: () -> Unit) {
+    fun start(show: () -> Unit, quit: () -> Unit) {
         val here = InetAddress.getByName("127.0.0.1")
         val server = try { HttpServer.create(InetSocketAddress(here, PORT), 0) } catch (_: IOException) {
             runCatching { HttpServer.create(InetSocketAddress(here, 0), 0) }.getOrNull() ?: return
         }
         val token = UUID.randomUUID().toString()
         server.executor = Executors.newSingleThreadExecutor { Thread(it, "local").apply { isDaemon = true } }
-        server.createContext("/show") { x ->
+        for ((path, run) in listOf("/show" to show, "/quit" to quit)) server.createContext(path) { x ->
             val ok = MessageDigest.isEqual(x.requestHeaders.getFirst("X-Magpie").orEmpty().toByteArray(), token.toByteArray())
-            if (ok) show()
             answer(x, if (ok) 200 else 403)
+            if (ok) run()
         }
         server.createContext("/add") { x ->
             // A browser says itself where a request comes from, so no web page can pass for the extension.
