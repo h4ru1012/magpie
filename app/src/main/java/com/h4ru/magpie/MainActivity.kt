@@ -57,6 +57,8 @@ class MainActivity : ComponentActivity() {
         private set
     private var locked by mutableStateOf(true)
     private var left = 0L
+    /** Whether to ask by itself: once for each time it locks, or refusing would only bring the question back. */
+    private var asks = true
     private var pasting = false
     private var exporting = ""
     private var importing: ((String) -> Unit)? = null
@@ -76,7 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         seen = true
-        if (left > 0 && SystemClock.elapsedRealtime() - left > 30_000) locked = true
+        if (left > 0 && SystemClock.elapsedRealtime() - left > 30_000) { locked = true; asks = true }
     }
 
     override fun onStop() {
@@ -95,6 +97,8 @@ class MainActivity : ComponentActivity() {
 
     /** Asks for the fingerprint or the phone's own code. */
     private fun unlock(then: () -> Unit) {
+        // Whoever could take the phone's own lock away may come in: nothing is left to ask for.
+        if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) return then()
         val prompt = BiometricPrompt.Builder(this).setTitle(getString(R.string.app_name))
         if (Build.VERSION.SDK_INT >= 30) prompt.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
         else @Suppress("DEPRECATION") prompt.setDeviceCredentialAllowed(true)
@@ -141,7 +145,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshLogins()
-        if (phone.lib.prefs.lock && locked) unlock { locked = false }
+        if (phone.lib.prefs.lock && locked && asks) { asks = false; unlock { locked = false } }
         phone.scope.launch { phone.lib.subs.look() }
         Updater.back()
         Updater.check(this)

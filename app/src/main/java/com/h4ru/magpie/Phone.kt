@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.media.ThumbnailUtils
+import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -243,7 +244,18 @@ class Phone private constructor(private val app: Context) : Host {
                 val longest = maxOf(info.size.width, info.size.height)
                 if (longest > 3000) d.setTargetSize(info.size.width * 3000 / longest, info.size.height * 3000 / longest)
             } else app.contentResolver.loadThumbnail(uri, Size(size, size), null)
-        }.getOrNull()?.asImageBitmap()
+        }.recoverCatching { frame(uri, kindOf(file.name), size) }.getOrNull()?.asImageBitmap()
+    }
+
+    /** For files in a folder of the user's own, for which Android keeps no thumbnail. */
+    private fun frame(uri: Uri, kind: Kind, size: Int): Bitmap? = if (kind == Kind.PHOTO) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(app.contentResolver, uri)) { d, info, _ ->
+            d.setTargetSampleSize(maxOf(1, minOf(info.size.width, info.size.height) / (if (size == 0) 3000 else size)))
+        }
+    } else MediaMetadataRetriever().use { m ->
+        m.setDataSource(app, uri)
+        val side = if (size == 0) 1600 else size
+        m.embeddedPicture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } ?: m.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, side, side)
     }
 
     override suspend fun picture(file: File, size: Int): ImageBitmap? = withContext(Dispatchers.IO) { thumbnail(file, size)?.asImageBitmap() }
