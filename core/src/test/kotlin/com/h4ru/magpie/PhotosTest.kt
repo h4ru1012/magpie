@@ -44,6 +44,16 @@ class PhotosTest {
         assertEquals(emptyList<String>(), Photos.reddit("<html>whoa there</html>"))
     }
 
+    @Test fun redditPostThatIsALink() {
+        val url = "https://www.reddit.com/r/a/comments/1/b/"
+        fun linked(data: String) = Photos.linked(listOf("{}", post(data)), url)
+        assertEquals("https://imgur.com/a/x?a=1&b=2", linked(""""url_overridden_by_dest":"https://imgur.com/a/x?a=1&amp;b=2""""))
+        assertEquals("https://imgur.com/a/x", linked(""""url":"/r/a/","crosspost_parent_list":[{"url":"https://imgur.com/a/x"}]"""))
+        assertNull(linked(""""url_overridden_by_dest":"https://v.redd.it/abc""""))
+        assertNull(linked(""""url":"https://www.reddit.com/r/a/comments/1/b/""""))
+        assertNull(Photos.linked(emptyList(), url))
+    }
+
     @Test fun pagesComeOutOfTheOutput() {
         val p = Pages()
         assertFalse(p.take("[twitter] 1: Downloading GraphQL JSON"))

@@ -58,6 +58,7 @@ import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.io.File
 import javax.swing.JFileChooser
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +67,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 fun main(args: Array<String>) {
+    Login.moveOld()
     if (args.firstOrNull() == "--get") return getFromCommandLine(args.drop(1))
     if (args.firstOrNull() == "--login") {
         val login = args.getOrNull(1)?.let(Login::of) ?: return println("사이트: " + Login.all.joinToString { it.domain })
@@ -74,6 +76,7 @@ fun main(args: Array<String>) {
     }
     // Left over from a run that was killed. A day is longer than any download still going.
     Paths.work.listFiles().orEmpty().filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }.forEach { it.deleteRecursively() }
+    thread(isDaemon = true) { BrowserLogin.removeOld() }
     application {
         Window(
             onCloseRequest = { Work.cancelAll(); Updater.onExit(); exitApplication() },
@@ -105,6 +108,9 @@ private fun getFromCommandLine(links: List<String>) {
                 files.forEach { println("저장: ${it.path} (${it.length()} bytes)") }
             } catch (e: DownloadException) {
                 println("실패: ${e.message}"); failed = true
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                e.printStackTrace()
+                println("실패: ${e.message}"); failed = true // the other links may still work
             }
         }
     }

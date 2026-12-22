@@ -23,5 +23,20 @@ class FilesTest {
         assertFalse(Gallery.after(false, "", "https://x.com/a/status/12"))
         assertTrue(Gallery.after(false, "", "https://www.reddit.com/r/a/comments/1/b/"))
         assertTrue(Gallery.after(true, "", "https://www.instagram.com/p/1/"))
+        assertTrue(Gallery.after(true, "", "https://www.reddit.com/r/a/comments/1/b/", "https://imgur.com/a/x"))
+    }
+
+    @Test fun onlyWholeFilesCount() {
+        val dir = java.nio.file.Files.createTempDirectory("magpie").toFile()
+        try {
+            val whole = listOf("Generic_a_00001.mp4", "Generic_b_00002.flv", "imgur_1_photo.part1.jpg")
+            val broken = listOf(
+                "Generic_a_00003.mp4.part", "Generic_a_00003.mp4.ytdl", "Generic_a_00003.mp4.part-Frag12", "Generic_a_00003.mp4.part-Frag12.part",
+                "Generic_a_00004.f137.mp4", "Generic_a_00004.fhls-1.2.m4a", "Generic_a_00005.temp.mp4",
+            )
+            (whole + broken).forEach { java.io.File(dir, it).writeText("x") }
+            java.io.File(dir, "empty.mp4").createNewFile()
+            assertEquals(whole, finished(dir).map { it.name })
+        } finally { dir.deleteRecursively() }
     }
 }

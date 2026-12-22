@@ -36,6 +36,10 @@ class Downloads(context: Context) {
     suspend fun save(local: LocalFile): Uri =
         store(local.file.name, local.mime) { out -> local.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
 
+    fun exists(uri: Uri): Boolean = runCatching { resolver.openFileDescriptor(uri, "r")?.use { true } }.getOrNull() ?: false
+
+    fun delete(uri: Uri) { runCatching { resolver.delete(uri, null, null) } }
+
     private val saving = mutableSetOf<String>()
 
     /**

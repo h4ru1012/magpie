@@ -21,13 +21,20 @@ link="$HOME/.local/bin/magpie"
 case "${LANG:-}${LANGUAGE:-}" in *ko*) ko=1;; *) ko=;; esac
 say() { if [ -n "$ko" ]; then echo "$1"; else echo "$2"; fi; }
 die() { say "$1" "$2" >&2; exit 1; }
+start() { (setsid "$dir/bin/Magpie" >/dev/null 2>&1 9>&- &); }
 ours() { [ -x "$1/bin/Magpie" ] && [ -f "$1/uninstall.sh" ]; }
-running() { local p; for p in /proc/[0-9]*/exe; do case "$(readlink "$p" 2>/dev/null)" in "$dir/bin/Magpie"*) return 0;; esac; done; return 1; }
+running() { local p; for p in /proc/[0-9]*/exe; do case "$(readlink "$p" 2>/dev/null)" in "$dir/bin/Magpie"*|"${before:-$dir}/bin/Magpie"*) return 0;; esac; done; return 1; }
 
 # One at a time: closing the app starts a pending update, which must not meet a setup run by hand.
 cache="${XDG_CACHE_HOME:-$HOME/.cache}"; mkdir -p "$cache"
 exec 9> "$cache/magpie-setup.lock"
 flock -n 9 || die "다른 설치가 진행 중입니다." "Another setup is running."
+
+# The folder of an earlier install elsewhere, which this one replaces.
+before="$(readlink "$link" 2>/dev/null || true)"; before="${before%/bin/Magpie}"
+if [ -n "$remove" ] || [ -z "$before" ] || ! ours "$before"; then before=; fi
+case "$before/" in "$dir/"*) before=;; esac
+case "$dir/" in "${before:-?}/"*) before=;; esac
 
 if [ -n "$pid" ]; then for _ in $(seq 300); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done; fi
 if running; then
@@ -42,12 +49,16 @@ if [ -n "$remove" ]; then
   rm -f -- "$desktop" "$icon"
   [ "$(readlink "$link" 2>/dev/null)" = "$dir/bin/Magpie" ] && rm -f -- "$link"
   if [ -n "$data" ]; then
-    for n in tools cookies work web updates settings.properties; do rm -rf -- "$share/magpie/$n"; done
+    for n in tools cookies work web updates settings.properties login.log; do rm -rf -- "$share/magpie/$n"; done
     rmdir -- "$share/magpie" 2>/dev/null || true
   fi
   say "까치를 지웠습니다. 받은 영상은 그대로 있습니다." "Magpie is removed. Your videos are still there."
   exit 0
 fi
+
+# Also after a failed update: the old version is still there and the user expects the app back.
+new="$dir.magpie-new"; old="$dir.magpie-old" # names nobody else would give a folder: they get deleted
+trap 'code=$?; rm -rf -- "$new"; if [ $code -ne 0 ] && [ -n "$run" ] && ours "$dir"; then start; fi' EXIT
 
 [ "$(uname -m)" = "@ARCH@" ] || die "이 파일은 @ARCH@ 컴퓨터용입니다." "This file is for @ARCH@ computers."
 if [ -e "$dir" ] && ! ours "$dir" && [ -n "$(ls -A "$dir")" ]; then
@@ -56,16 +67,16 @@ fi
 say "까치 $VERSION 설치하는 중…" "Installing Magpie $VERSION…"
 # Unpacked beside the old copy and swapped, so a failure leaves the old one working.
 mkdir -p "$(dirname "$dir")"
-rm -rf -- "$dir.new" "$dir.old"
-mkdir "$dir.new"
-trap 'rm -rf -- "$dir.new"' EXIT
+rm -rf -- "$new" "$old"
+mkdir "$new"
 start=$(awk '/^__APP__$/ { print NR + 1; exit }' "$self")
-tail -n "+$start" "$self" | tar -xz -C "$dir.new"
-head -n "$((start - 2))" "$self" > "$dir.new/uninstall.sh"
-chmod +x "$dir.new/uninstall.sh" "$dir.new/bin/Magpie"
-if [ -e "$dir" ]; then mv -- "$dir" "$dir.old"; fi
-if ! mv -- "$dir.new" "$dir"; then [ -e "$dir.old" ] && mv -- "$dir.old" "$dir"; exit 1; fi
-rm -rf -- "$dir.old"
+tail -n "+$start" "$self" | tar -xz -C "$new"
+head -n "$((start - 2))" "$self" > "$new/uninstall.sh"
+chmod +x "$new/uninstall.sh" "$new/bin/Magpie"
+if [ -e "$dir" ]; then mv -- "$dir" "$old"; fi
+if ! mv -- "$new" "$dir"; then [ -e "$old" ] && mv -- "$old" "$dir"; exit 1; fi
+rm -rf -- "$old"
+[ -z "$before" ] || rm -rf -- "$before"
 
 mkdir -p "$(dirname "$desktop")" "$(dirname "$icon")" "$(dirname "$link")"
 cp -- "$dir/lib/Magpie.png" "$icon"
@@ -87,6 +98,6 @@ command -v update-desktop-database >/dev/null && update-desktop-database -q "$(d
 missing=$(find "$dir/lib" -name '*.so*' -exec ldd {} + 2>/dev/null | awk '/not found/ && !/libjvm|libjli|libjava|libawt|libverify|libnet|libnio|liblcms|libmlib|libfontmanager|libjawt/ { print $1 }' | sort -u | tr '\n' ' ') || true # ldd fails on files that are not programs
 [ -n "$missing" ] && say "주의: 시스템에 없는 라이브러리가 있어 안 켜질 수 있습니다: $missing" "Warning: missing system libraries: $missing"
 say "설치했습니다. 앱 목록에서 '까치'를 찾거나 magpie 를 실행하세요." "Installed. Look for Magpie in your apps, or run: magpie"
-if [ -n "$run" ]; then (setsid "$dir/bin/Magpie" >/dev/null 2>&1 9>&- &); fi
+if [ -n "$run" ]; then start; fi
 exit 0
 __APP__

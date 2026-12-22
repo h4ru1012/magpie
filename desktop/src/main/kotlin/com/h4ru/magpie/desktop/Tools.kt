@@ -1,12 +1,14 @@
 package com.h4ru.magpie.desktop
 
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +29,7 @@ object Tools {
     private val lock = Mutex()
     private val galleryLock = Mutex() // its own: a slow server there must not hold up other downloads
     private const val DAY_MS = 86_400_000L
+    private const val HOUR_MS = 3_600_000L
 
     private val exe = if (Paths.windows) ".exe" else ""
     val ytdlp = File(Paths.tools, "yt-dlp$exe")
@@ -87,15 +90,30 @@ object Tools {
             if (System.currentTimeMillis() - Settings.updated > DAY_MS) {
                 status("받기 엔진 업데이트 확인 중", null)
                 // Sites change weekly; yt-dlp's official releases follow them.
-                runCatching {
-                    val p = ProcessBuilder(ytdlp.path, "-U").redirectErrorStream(true).start()
-                    p.inputStream.readAllBytes()
-                    if (p.waitFor() == 0) Settings.updated = System.currentTimeMillis()
-                }
+                // The version already here still works: after a failure ask again in an hour and not at every download.
+                Settings.updated = System.currentTimeMillis() - if (updateYtdlp()) 0 else DAY_MS - HOUR_MS
             }
             status("", null)
         }
     }
+
+    /** All downloads wait for this, so it has an end, and a cancelled download does not wait for it. */
+    private suspend fun updateYtdlp(): Boolean {
+        val p = try {
+            ProcessBuilder(ytdlp.path, "--ignore-config", "--socket-timeout", "10", "-U").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+        } catch (_: IOException) { return false }
+        try {
+            repeat(3 * 60 * 5) {
+                currentCoroutineContext().ensureActive()
+                if (p.waitFor(200, TimeUnit.MILLISECONDS)) return p.exitValue() == 0
+            }
+            return false
+        } finally {
+            if (p.isAlive) { p.descendants().forEach { it.destroyForcibly() }; p.destroyForcibly() }
+        }
+    }
+
+    private var galleryFailed = 0L
 
     val gallerydl = File(Paths.tools, "gallery-dl$exe")
 
@@ -105,6 +123,8 @@ object Tools {
             if (Paths.arm) return@withContext false
             val fresh = System.currentTimeMillis() - Settings.galleryChecked < 7 * DAY_MS
             if (gallerydl.isFile && fresh) return@withContext true
+            // Downloads queue up here, so they must not each wait for a server that does not answer.
+            if (!gallerydl.isFile && System.currentTimeMillis() - galleryFailed < 5 * 60_000L) return@withContext false
             try {
                 val latest = JSONObject(text("https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/latest")).getString("tag_name")
                 if (!gallerydl.isFile || Settings.galleryVersion != latest) {
@@ -124,6 +144,7 @@ object Tools {
                 System.err.println("gallery-dl: ${e.message}")
                 // The one already here still works: ask again tomorrow and not at every download.
                 if (gallerydl.isFile) Settings.galleryChecked = System.currentTimeMillis() - 6 * DAY_MS
+                else galleryFailed = System.currentTimeMillis()
             }
             gallerydl.isFile
         }

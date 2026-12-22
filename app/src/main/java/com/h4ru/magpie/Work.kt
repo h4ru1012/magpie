@@ -54,9 +54,13 @@ class Work private constructor(private val app: Context) {
             return false
         }
         if (items.any { it.url == url && it.busy }) return true
+        // Files of a tweet are saved one after the other, always in the same order: keep those from the last try.
+        val kept = items.firstOrNull { tweetId != null && it.url == url && it.failed }?.files.orEmpty().takeWhile(downloads::exists)
         items.removeAll { it.url == url && it.failed }
         val item = Item(url, tweetId)
+        item.files = kept
         items.add(0, item)
+        persist()
         KeepAliveService.start(app)
         item.job = scope.launch {
             try {
@@ -87,16 +91,20 @@ class Work private constructor(private val app: Context) {
             .ifEmpty { item.title }
         val count = found.videos.size + found.photos.size
         found.videos.forEachIndexed { i, video ->
+            if (i < item.files.size) return@forEachIndexed
             item.state = if (count == 1) "받는 중" else "받는 중 ${i + 1}/$count"
             item.files += downloads.save(downloads.name(tweetId, found.author, i), video) {
                 item.progress = (i + it) / count
             }
+            persist()
         }
         found.photos.forEachIndexed { n, photo ->
             val i = found.videos.size + n
+            if (i < item.files.size) return@forEachIndexed
             item.state = if (count == 1) "받는 중" else "받는 중 ${i + 1}/$count"
             item.files += downloads.savePhoto(downloads.name(tweetId, found.author, i), photo)
             item.progress = (i + 1f) / count
+            persist()
         }
     }
 
@@ -107,7 +115,11 @@ class Work private constructor(private val app: Context) {
             override fun progress(fraction: Float?) { item.progress = fraction }
         }
         sites.download(item.url, if (fullQuality) null else 1080, listener) { files ->
-            files.forEach { item.files += downloads.save(it) }
+            // All or none, so that trying again does not save some of them twice.
+            var saved = false
+            try { files.forEach { item.files += downloads.save(it) }; saved = true } finally {
+                if (!saved) { item.files.forEach(downloads::delete); item.files = emptyList() }
+            }
         }
     }
 
@@ -125,13 +137,13 @@ class Work private constructor(private val app: Context) {
     private fun persist() {
         val arr = JSONArray()
         for (item in items) {
-            if (item.busy) continue
             arr.put(JSONObject().apply {
                 put("url", item.url)
                 put("tweetId", item.tweetId ?: JSONObject.NULL)
                 put("title", item.title)
-                put("state", item.state)
-                put("failed", item.failed)
+                // Read again only when the app was killed in the middle.
+                put("state", if (item.busy) "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요" else item.state)
+                put("failed", item.failed || item.busy)
                 put("files", JSONArray(item.files.map { it.toString() }))
             })
         }

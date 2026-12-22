@@ -1,6 +1,7 @@
 package com.h4ru.magpie
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,5 +30,29 @@ class LinksTest {
         val out = "WARNING: x\nERROR: [Reddit] 1: Account authentication is required. Use --cookies"
         assertTrue(Ytdlp.explain(out, "https://www.reddit.com/r/a").startsWith("Reddit 로그인"))
         assertEquals("지원하지 않는 링크입니다", Ytdlp.explain("ERROR: Unsupported URL: x", "https://a.b/"))
+    }
+
+    @Test fun hostsOfOddLinks() {
+        assertEquals("a.com", Links.host("https://a.com/영상[1080p]|x{y}^%zz.mp4"))
+        assertEquals("my_blog.example.com", Links.host("https://my_blog.example.com/a"))
+        assertEquals("a.com", Links.host("https://user:pw@A.com:8443?x=https://b.com/"))
+        assertEquals("a.com", Links.host("https://a.com\\@b.com/"))
+        assertEquals("[::1]", Links.host("http://[::1]:80/a"))
+        assertEquals("xn--bj0bj06e.com", Links.host("https://한글.com/a"))
+        assertEquals("https://a.com/영상[1080p].mp4", Links.first("보기 https://a.com/영상[1080p].mp4"))
+        for (bad in listOf("https:///a", "https://", "https://a b.com/", "ftp://a.com", "https://a%41.com/", "https://a..com/", "https://a.com:x/")) assertNull(bad, Links.host(bad))
+    }
+
+    @Test fun shortAddressesUseTheSitesLogin() {
+        assertEquals("youtube.com", Links.domain("youtu.be"))
+        assertEquals(Site.REDDIT, Site.of("https://redd.it/abc"))
+        assertEquals(Site.REDDIT, Site.of("https://v.redd.it/abc"))
+        assertEquals(Site.FACEBOOK, Site.of("https://fb.watch/x/"))
+        assertNull(Site.of("https://notredd.it/x"))
+    }
+
+    @Test fun sharedNames() {
+        for (s in listOf("pe.kr", "blogspot.com", "co.kr", "c.kawasaki.jp")) assertTrue(s, Links.shared(s))
+        for (s in listOf("a.pe.kr", "naver.com", "city.kawasaki.jp")) assertFalse(s, Links.shared(s))
     }
 }

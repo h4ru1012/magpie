@@ -19,6 +19,8 @@ internal object Suffixes {
         mark + IDN.toASCII(rule.removePrefix(mark), IDN.ALLOW_UNASSIGNED)
     }
 
+    fun isSuffix(host: String) = "!$host" !in rules && (host in rules || "*." + host.substringAfter('.', "") in rules)
+
     /** The registered name [host] belongs to, or [host] itself when it is a suffix. */
     fun registered(host: String): String {
         val p = host.split('.')

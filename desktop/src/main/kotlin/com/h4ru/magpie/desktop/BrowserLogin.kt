@@ -6,6 +6,8 @@ import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -86,7 +88,8 @@ object BrowserLogin {
 
     suspend fun login(login: Login): Result = withContext<Result>(Dispatchers.IO) {
         val exe = browser() ?: return@withContext Result.Failed("Edge·Chrome 같은 브라우저를 찾지 못했습니다")
-        val profile = File(profileRoot(exe), UUID.randomUUID().toString()).apply { mkdirs() }
+        // The number of this process tells [removeOld] whether the folder is still in use.
+        val profile = File(profileRoot(exe), "${ProcessHandle.current().pid()}-${UUID.randomUUID()}").apply { mkdirs() }
         val port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
         log("${login.domain}: ${exe.name}", fresh = true)
         val window = ProcessBuilder(
@@ -100,6 +103,15 @@ object BrowserLogin {
             "--app=${login.url}",
         ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
         var cdp: Cdp? = null
+        val end = {
+            cdp?.let { runCatching { it.call("Browser.close") }; it.close() }
+            if (!window.waitFor(3, TimeUnit.SECONDS)) { window.descendants().forEach { it.destroyForcibly() }; window.destroyForcibly() }
+            // The browser lets go of its files a moment after it exits.
+            for (i in 1..20) { if (profile.deleteRecursively()) break; Thread.sleep(150) }
+        }
+        // Closing the app ends the process without coming to the finally below.
+        val hook = Thread { end() }
+        Runtime.getRuntime().addShutdownHook(hook)
         try {
             for (i in 1..60) { cdp = open(port); if (cdp != null) break; delay(250) }
             val browser = cdp ?: return@withContext Result.Failed("브라우저를 열지 못했습니다").also { log("no DevTools, process alive: ${window.isAlive}") }
@@ -128,12 +140,22 @@ object BrowserLogin {
             }
             @Suppress("UNREACHABLE_CODE") Result.Closed
         } finally {
-            cdp?.let { runCatching { it.call("Browser.close") }; it.close() }
-            if (!window.waitFor(3, TimeUnit.SECONDS)) { window.descendants().forEach { it.destroyForcibly() }; window.destroyForcibly() }
-            // The browser lets go of its files a moment after it exits.
-            for (i in 1..20) { if (profile.deleteRecursively()) break; Thread.sleep(150) }
+            end()
+            runCatching { Runtime.getRuntime().removeShutdownHook(hook) } // refused while the process is ending
         }
     }
+
+    /** Profiles of runs that were killed: they still hold a login. */
+    fun removeOld() {
+        for (root in setOf(Paths.web, snapRoot)) for (f in root.listFiles().orEmpty()) {
+            val pid = f.name.substringBefore('-').toLongOrNull()
+            // Before 0.6.2 the name began with a random part, which may look like a number.
+            val inUse = pid != null && f.name.length > 37 && ProcessHandle.of(pid).isPresent
+            if (!inUse) f.deleteRecursively()
+        }
+    }
+
+    private val snapRoot = File(System.getProperty("user.home"), "snap/chromium/common/magpie-login")
 
     /** Null when the browser is gone. */
     private fun siteCookies(cdp: Cdp, login: Login): List<JSONObject>? {
@@ -153,7 +175,7 @@ object BrowserLogin {
     /** Ubuntu's Chromium is a snap, which cannot open hidden folders like ~/.local. */
     private fun profileRoot(exe: File): File {
         val snap = !Paths.windows && exe.name.startsWith("chromium") && File("/snap/bin/chromium").exists()
-        return if (snap) File(System.getProperty("user.home"), "snap/chromium/common/magpie-login") else Paths.web
+        return if (snap) snapRoot else Paths.web
     }
 
     private fun matches(cookieDomain: String, domain: String): Boolean {
@@ -176,11 +198,8 @@ object BrowserLogin {
     }
 
     private fun save(file: File, text: String) {
-        file.parentFile.mkdirs()
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(text)
-        if (!Paths.windows) { tmp.setReadable(false, false); tmp.setReadable(true, true) }
-        if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
+        val tmp = Paths.privately(File(file.path + ".tmp"), text.toByteArray())
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 
     private class Cdp(private val socket: WebSocket, private val replies: ConcurrentHashMap<Int, CompletableFuture<JSONObject>>) {

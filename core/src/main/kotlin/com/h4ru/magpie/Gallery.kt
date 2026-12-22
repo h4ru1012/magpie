@@ -4,10 +4,13 @@ package com.h4ru.magpie
 object Gallery {
     private const val PHOTO = "extension in ('jpg','jpeg','png','webp','gif','avif','heic','bmp')"
 
-    /** Whether to run it after yt-dlp, which said [output] and got the video if [ok]. */
-    fun after(ok: Boolean, output: String, url: String): Boolean =
+    /**
+     * Whether to run it after yt-dlp, which said [output] and got the video if [ok].
+     * [linked] is the other site a Reddit post points to, see [Photos.linked].
+     */
+    fun after(ok: Boolean, output: String, url: String, linked: String? = null): Boolean =
         // X and Reddit: the pages yt-dlp read already told whether there are photos. Asking X again risks the account.
-        if (ok) !Photos.inPages(url) else TweetParser.tweetId(url) == null && "DRM" !in output
+        if (ok) !Photos.inPages(url) || linked != null else TweetParser.tweetId(url) == null && "DRM" !in output
 
     /** A link can also be a whole account, so there is a limit. */
     fun options(dir: String, photosOnly: Boolean, cookies: String?): List<String> = buildList {

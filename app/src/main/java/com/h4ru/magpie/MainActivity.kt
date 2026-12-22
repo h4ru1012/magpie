@@ -103,7 +103,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receive(intent: Intent) {
-        if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT)?.let(work::add)
+        // Opened from the recent apps, the activity gets the link it was once started with again.
+        if (intent.action != Intent.ACTION_SEND || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        work.add(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()) // styled text is not a String
     }
 
     private fun play(uri: Uri) {

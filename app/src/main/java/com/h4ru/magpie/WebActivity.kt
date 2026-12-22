@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -46,6 +47,13 @@ class WebActivity : ComponentActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
                 request.url.scheme != "https"
+
+            // Without this Android ends the whole app, and the downloads with it.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                Toast.makeText(this@WebActivity, "웹뷰가 멈췄습니다. 다시 열어 주세요", Toast.LENGTH_SHORT).show()
+                finish()
+                return true
+            }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = check(url)
             override fun onPageFinished(view: WebView, url: String) = check(url)

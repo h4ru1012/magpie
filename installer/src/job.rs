@@ -31,6 +31,10 @@ pub fn own_folder(picked: &Path) -> PathBuf {
     if picked.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Magpie")) { picked.into() } else { picked.join("Magpie") }
 }
 
+// Names nobody else would give a folder: what is found under them gets deleted.
+const NEW: &str = ".magpie-new";
+const OLD: &str = ".magpie-old";
+
 fn beside(dir: &Path, suffix: &str) -> PathBuf {
     let mut n = dir.file_name().unwrap().to_owned();
     n.push(suffix);
@@ -69,6 +73,8 @@ pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), F
     }
     let msi = if o.integrate { system::old_msi(system::OLD_MSI) } else { vec![] };
     let mut busy = vec![o.dir.clone()];
+    let before = if o.integrate { system::installed().map(|(d, _)| d) } else { None };
+    busy.extend(before.clone().filter(|d| replaced(d, &o.dir)));
     if !msi.is_empty() {
         busy.push(system::data_dir()); // where the MSI put the program
     }
@@ -77,7 +83,7 @@ pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), F
     }
 
     // Unpack next to the old copy, then swap: a failure halfway leaves the old one working.
-    let (new, old) = (beside(&o.dir, ".new"), beside(&o.dir, ".old"));
+    let (new, old) = (beside(&o.dir, NEW), beside(&o.dir, OLD));
     let _ = fs::remove_dir_all(&new);
     let _ = fs::remove_dir_all(&old);
     fs::create_dir_all(&new)?;
@@ -105,25 +111,46 @@ pub fn install(p: &Payload, o: &Install, progress: &dyn Fn(f32)) -> Result<(), F
             let _ = system::remove_msi(&code, &data);
         }
         system::register(&o.dir, &p.version, p.unpacked)?;
+        // Nothing points to the copy in the folder used before any more. If it stays, no harm is done.
+        if let Some(d) = before.filter(|d| replaced(d, &o.dir)) {
+            let _ = remove_copy(&d);
+        }
         system::make_shortcuts(&o.dir, o.desktop)?;
     }
     Ok(())
 }
 
+/// Both files: only a folder this installer made is ever deleted.
+fn made_here(dir: &Path) -> bool {
+    dir.join(EXE).is_file() && dir.join("uninstall.exe").is_file()
+}
+
+/// Whether installing into `now` leaves behind an own copy in `before`.
+fn replaced(before: &Path, now: &Path) -> bool {
+    let (Ok(b), low) = (fs::canonicalize(before), |p: &Path| PathBuf::from(p.display().to_string().to_lowercase())) else { return false };
+    // The new folder may not exist yet, but some folder above it does.
+    let Some(n) = now.ancestors().find_map(|a| Some(fs::canonicalize(a).ok()?.join(now.strip_prefix(a).ok()?))) else { return false };
+    let (b, n) = (low(&b), low(&n));
+    made_here(before) && !n.starts_with(&b) && !b.starts_with(&n)
+}
+
+/// Renamed first: when something in it is still in use nothing gets deleted.
+fn remove_copy(dir: &Path) -> std::io::Result<()> {
+    let old = beside(dir, OLD);
+    let _ = fs::remove_dir_all(&old);
+    rename(dir, &old)?;
+    remove(&old)
+}
+
 pub fn uninstall(dir: &Path, data: bool, close_app: bool, integrate: bool) -> Result<(), Fail> {
-    // Both files: only a folder this installer made is ever deleted.
-    if !dir.join(EXE).is_file() || !dir.join("uninstall.exe").is_file() {
+    if !made_here(dir) {
         return Err(Fail::Other(format!("까치가 설치된 폴더가 아닙니다: {}", dir.display())));
     }
     let busy = [dir.to_path_buf()];
     if !system::running(&busy).is_empty() && !(close_app && system::close(&busy, Duration::from_secs(10))) {
         return Err(Fail::Running);
     }
-    // Renamed first: when something in it is still in use nothing gets deleted.
-    let old = beside(dir, ".old");
-    let _ = fs::remove_dir_all(&old);
-    rename(dir, &old)?;
-    remove(&old)?;
+    remove_copy(dir)?;
     if integrate {
         system::remove_shortcuts();
         system::unregister();
@@ -136,4 +163,33 @@ pub fn uninstall(dir: &Path, data: bool, close_app: bool, integrate: bool) -> Re
         let _ = fs::remove_dir(&d); // only when nothing else is left in it
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_own_copy_elsewhere_is_replaced() {
+        let t = std::env::temp_dir().join(format!("magpie-job-{}", std::process::id()));
+        let (a, b, plain) = (t.join("A").join("Magpie"), t.join("B").join("Magpie"), t.join("C"));
+        for d in [&a, &plain] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join(EXE), "x").unwrap();
+        }
+        fs::write(a.join("uninstall.exe"), "x").unwrap();
+        assert!(replaced(&a, &b)); // not there yet
+        assert!(!replaced(&a, &a));
+        assert!(!replaced(&a, Path::new(&a.display().to_string().to_uppercase())));
+        assert!(!replaced(&a, &a.join("sub").join("Magpie")));
+        assert!(!replaced(&a, &t.join("A")));
+        assert!(!replaced(&plain, &b)); // no uninstall.exe: not ours
+        // A folder the user named Magpie.old is not touched.
+        let mine = t.join("A").join("Magpie.old");
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("video.mp4"), "x").unwrap();
+        remove_copy(&a).unwrap();
+        assert!(!a.exists() && mine.join("video.mp4").is_file());
+        fs::remove_dir_all(&t).unwrap();
+    }
 }

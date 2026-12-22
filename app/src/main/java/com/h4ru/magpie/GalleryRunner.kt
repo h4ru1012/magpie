@@ -25,6 +25,7 @@ class GalleryRunner(private val app: Context) {
 
     private val setup = Mutex()
     private var running = 0
+    private var failed = 0L
 
     /** Returns all output. The caller has prepared yt-dlp, which unpacks Python. */
     suspend fun run(arguments: List<String>, line: (String) -> Unit): String {
@@ -71,6 +72,8 @@ class GalleryRunner(private val app: Context) {
         val now = System.currentTimeMillis()
         val there = File(packages, "gallery_dl").isDirectory
         if (there && now - prefs.getLong("checked", 0) < 7 * 86_400_000L) return
+        // Downloads queue up here, so they must not each wait for a server that does not answer.
+        if (!there && now - failed < 5 * 60_000L) throw ExtractException("사진 받기 도구를 준비하지 못했습니다. 몇 분 뒤 다시 시도해 주세요")
         try {
             packages.mkdirs()
             for (name in PACKAGES) {
@@ -89,6 +92,8 @@ class GalleryRunner(private val app: Context) {
             }
             prefs.edit().putLong("checked", now).apply()
         } catch (e: IOException) {
+            // The one already here still works: ask again tomorrow.
+            if (there) prefs.edit().putLong("checked", now - 6 * 86_400_000L).apply() else failed = System.currentTimeMillis()
             if (!there) throw ExtractException("사진 받기 도구를 준비하지 못했습니다 (${e.message})")
         }
     }

@@ -1,6 +1,6 @@
 package com.h4ru.magpie
 
-import java.net.URI
+import java.net.IDN
 
 /** A site whose own login page can be opened in the app. X has its own path and is not here. */
 enum class Site(val label: String, val domain: String, val login: String, val cookie: String) {
@@ -12,7 +12,7 @@ enum class Site(val label: String, val domain: String, val login: String, val co
 
     companion object {
         fun of(url: String): Site? {
-            val host = Links.host(url) ?: return null
+            val host = Links.home(Links.host(url) ?: return null)
             return entries.firstOrNull { host == it.domain || host.endsWith("." + it.domain) }
         }
     }
@@ -25,12 +25,32 @@ object Links {
     fun first(text: String): String? =
         URL.find(text)?.value?.trimEnd('.', ',', ')', ']', '!', '?')?.takeIf { host(it) != null }
 
-    fun host(url: String): String? =
-        try { URI(url.substringBefore('#').substringBefore('?')).host?.lowercase() } catch (_: Exception) { null }
+    private val HOST = Regex("""https?://(?:[^/?#\\@]*@)?(\[[0-9a-f:.]+]|[^/?#\\@:\[\]]+)(?::\d*)?(?:[/?#\\].*)?""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val NAME = Regex("""[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?""")
+
+    /** Reads only the host: java.net.URI refuses links that browsers open, such as those with [ or | in the path. */
+    fun host(url: String): String? {
+        val h = HOST.matchEntire(url)?.groupValues?.get(1)?.lowercase() ?: return null
+        if (h.startsWith("[")) return h
+        val ascii = try { IDN.toASCII(h, IDN.ALLOW_UNASSIGNED).lowercase() } catch (_: Exception) { return null }
+        return ascii.takeIf(NAME::matches)
+    }
+
+    /** Short addresses that sites use for sharing, and the site whose login they need. */
+    private val SHORT = mapOf(
+        "youtu.be" to "youtube.com", "redd.it" to "reddit.com", "fb.watch" to "facebook.com", "instagr.am" to "instagram.com",
+        "pin.it" to "pinterest.com", "dai.ly" to "dailymotion.com", "flic.kr" to "flickr.com", "b23.tv" to "bilibili.com", "nico.ms" to "nicovideo.jp",
+    )
+
+    /** The site's own host for a short address, any other [host] as it is. */
+    fun home(host: String): String = SHORT.entries.firstOrNull { host == it.key || host.endsWith("." + it.key) }?.value ?: host
+
+    /** Whether everyone can have a name under [host] (co.kr, blogspot.com), so that no login can belong to it. */
+    fun shared(host: String): Boolean = Suffixes.isSuffix(host)
 
     /** The part of a host a login belongs to: www.example.com and example.com are one, a.co.kr is not co.kr. */
     fun domain(host: String): String {
-        val h = host.lowercase().removePrefix("www.").trimEnd('.')
+        val h = home(host.lowercase().removePrefix("www.").trimEnd('.'))
         // Not a name: an IP address has no parts that could be shared.
         return if (h.startsWith("[") || h.substringAfterLast('.').all(Char::isDigit)) h else Suffixes.registered(h)
     }
@@ -39,7 +59,7 @@ object Links {
     fun site(text: String): String? {
         val t = text.trim()
         val url = if ("://" in t) t else "https://$t"
-        return host(url)?.takeIf { Regex("""[a-z0-9-]+(\.[a-z0-9-]+)+""").matches(it) }
+        return host(url)?.takeIf { Regex("""[a-z0-9_-]+(\.[a-z0-9_-]+)+""").matches(it) }
     }
 
     /** Netscape cookie file, the format yt-dlp reads. Values come from this app's WebView only. */

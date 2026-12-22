@@ -83,7 +83,14 @@ fn main() {
 
     // Closing the app starts a pending update. When it was this uninstaller or a setup the user
     // opened that closed it, that update must give way.
-    if !system::only_one() && (a.update || a.silent) {
+    let gives_way = a.update || a.silent;
+    if !system::only_one(Duration::from_secs(if gives_way { 0 } else { 20 })) {
+        if !gives_way {
+            rfd::MessageDialog::new()
+                .set_title(system::app_name())
+                .set_description(t("다른 설치가 진행 중입니다. 끝난 뒤 다시 실행해 주세요.", "Another setup is running. Try again when it is done."))
+                .show();
+        }
         std::process::exit(3);
     }
     if let Some(pid) = a.wait {

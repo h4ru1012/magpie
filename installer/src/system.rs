@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::ApplicationInstallationAndServicing::MsiEnumRelatedProductsW;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile};
@@ -20,11 +20,19 @@ const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 const NO_WINDOW: u32 = 0x0800_0000;
 pub const EXE: &str = "Magpie.exe";
 
-/// False when another setup or uninstall is at work. Held until this process ends.
-pub fn only_one() -> bool {
+/// False when another setup or uninstall is still at work after `limit`. Held until this process ends.
+pub fn only_one(limit: Duration) -> bool {
     unsafe {
-        let made = CreateMutexW(None, true, w!(r"Local\MagpieSetup"));
-        made.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+        let Ok(m) = CreateMutexW(None, true, w!(r"Local\MagpieSetup")) else { return false };
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+        // Abandoned: the other one ended, which is how it always lets go.
+        let mine = matches!(WaitForSingleObject(m, limit.as_millis() as u32), WAIT_OBJECT_0 | WAIT_ABANDONED);
+        if !mine {
+            let _ = CloseHandle(m);
+        }
+        mine
     }
 }
 
@@ -81,7 +89,7 @@ pub fn unregister() {
 /// 0.3.0 was an MSI with this upgrade code.
 pub const OLD_MSI: &str = "{7C0F3A52-5D0E-4B1E-9A57-3F6C1B8E2D41}";
 /// Everything the app itself writes into its data folder.
-pub const DATA: [&str; 6] = ["tools", "cookies", "work", "web", "updates", "settings.properties"];
+pub const DATA: [&str; 7] = ["tools", "cookies", "work", "web", "updates", "settings.properties", "login.log"];
 
 /// Product codes of the installed MSI versions.
 pub fn old_msi(upgrade: &str) -> Vec<String> {

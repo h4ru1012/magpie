@@ -10,6 +10,8 @@ import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,23 +81,23 @@ class SiteEngine(context: Context) {
             }
             val site = Site.of(url)?.label
             // Photos-only when video came through.
-            if (photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url)) {
+            val linked = Photos.linked(pages.all, url)
+            if (photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url, linked)) {
                 listener.state("사진 찾는 중")
                 var count = 0
                 val said = try {
-                    gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path) + url) {
+                    gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path) + (linked ?: url)) {
                         if (it.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
                     }
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                    if (!ok) throw e
-                    "$e" // the video is here and must not be lost over this
+                    if (!ok && finished(work).isEmpty()) throw e
+                    "$e" // what is here must not be lost over this
                 }
                 if (count == 0) Log.w("Magpie", "gallery-dl: ${said.takeLast(1500)}")
-                if (!ok && work.listFiles().isNullOrEmpty()) throw ExtractException(Gallery.explain(said, site) ?: Ytdlp.explain(error.orEmpty(), url))
-            } else if (!ok) throw ExtractException(Ytdlp.explain(error.orEmpty(), url))
+                if (!ok && finished(work).isEmpty()) throw ExtractException(Gallery.explain(said, site.takeIf { linked == null }) ?: Ytdlp.explain(error.orEmpty(), url))
+            } else if (!ok && finished(work).isEmpty()) throw ExtractException(Ytdlp.explain(error.orEmpty(), url))
 
-            val made = work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }.sortedBy { it.name }
-            val files = withContext(Dispatchers.IO) { withoutCopies(made) }
+            val files = withContext(Dispatchers.IO) { withoutCopies(finished(work)) }
                 .mapNotNull { f -> mime(f)?.let { LocalFile(f, it) } }
             if (files.isEmpty()) throw ExtractException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
@@ -125,14 +127,21 @@ class SiteEngine(context: Context) {
             val now = System.currentTimeMillis()
             if (now - prefs.getLong(CHECKED, 0) > DAY_MS) {
                 listener.state("받기 엔진 업데이트 중")
-                try {
-                    YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._STABLE)
-                    prefs.edit().putLong(CHECKED, now).apply()
-                } catch (_: Exception) {
-                    // Offline or rate limited: the version already here may still work.
-                }
+                val done = try {
+                    if (answers()) { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._STABLE); true } else false
+                } catch (_: Exception) { false }
+                // Offline or rate limited: the version already here may still work. Ask again in an hour and not at every download.
+                prefs.edit().putLong(CHECKED, if (done) now else now - DAY_MS + HOUR_MS).apply()
             }
         }
+    }
+
+    /** The library asks the same address without any time limit, and all downloads wait for it. */
+    private fun answers(): Boolean {
+        val c = URL("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest").openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000
+        c.readTimeout = 10_000
+        try { return c.responseCode == 200 && c.inputStream.use { it.readBytes() }.isNotEmpty() } finally { c.disconnect() }
     }
 
     fun version(): String? = if (ready) YoutubeDL.getInstance().versionName(app) else null
@@ -150,7 +159,8 @@ class SiteEngine(context: Context) {
         // Any site opened in the app's login window may have left cookies.
         val host = Links.host(url) ?: return null
         val site = Site.of(url)
-        val header = CookieManager.getInstance().getCookie(site?.let { "https://www.${it.domain}" } ?: "https://$host") ?: return null
+        val home = Links.home(host).let { if (it == host) host else "www.$it" }
+        val header = CookieManager.getInstance().getCookie(site?.let { "https://www.${it.domain}" } ?: "https://$home") ?: return null
         file.writeText(Links.cookieFile(site?.domain ?: Links.domain(host), header, System.currentTimeMillis() / 1000 + 86_400))
         return file
     }
@@ -164,5 +174,6 @@ class SiteEngine(context: Context) {
     companion object {
         private const val CHECKED = "checked"
         private const val DAY_MS = 86_400_000L
+        private const val HOUR_MS = 3_600_000L
     }
 }

@@ -28,11 +28,22 @@ object Photos {
         return emptyList()
     }
 
+    /** The page on another site that a Reddit post is only a link to, such as an Imgur album. */
+    fun linked(pages: List<String>, url: String): String? {
+        if (TweetParser.tweetId(url) != null) return null
+        val post = pages.firstNotNullOfOrNull(::post) ?: return null
+        return listOfNotNull(post, post.optJSONArray("crosspost_parent_list")?.optJSONObject(0))
+            .map { it.optString("url_overridden_by_dest").ifEmpty { it.optString("url") }.replace("&amp;", "&") }
+            .firstOrNull { Links.host(it) != null && !inPages(it) }
+    }
+
+    private fun post(body: String): JSONObject? = try {
+        JSONArray(body).getJSONObject(0).getJSONObject("data").getJSONArray("children").getJSONObject(0).getJSONObject("data")
+    } catch (_: Exception) { null }
+
     /** Reads what `/comments/<id>/.json` answers: the post first, then its comments. */
     fun reddit(body: String): List<String> {
-        val post = try {
-            JSONArray(body).getJSONObject(0).getJSONObject("data").getJSONArray("children").getJSONObject(0).getJSONObject("data")
-        } catch (_: Exception) { return emptyList() }
+        val post = post(body) ?: return emptyList()
         // A crosspost keeps its media in the post it came from.
         val from = post.optJSONArray("crosspost_parent_list")?.optJSONObject(0)
         return photosOf(post).ifEmpty { from?.let(::photosOf).orEmpty() }

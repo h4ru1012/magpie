@@ -14,6 +14,8 @@ object Ytdlp {
         "--no-mtime",
         "--restrict-filenames",
         "--match-filters", "!is_live",
+        // By default missing pieces are skipped and a video with holes counts as a success.
+        "--abort-on-unavailable-fragments",
         "-f", "bv*+ba/b",
         // At the chosen resolution prefer what every phone and PC player can play.
         "-S", (maxHeight?.let { "res:$it" } ?: "res") + ",fps,vcodec:h264,acodec:aac",
@@ -69,6 +71,7 @@ object Ytdlp {
                 if (site != null) "$site 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
             has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
             noVideo(error) -> "이 링크에는 받을 사진이나 영상이 없습니다"
+            has("fragment") -> "영상의 일부를 받을 수 없어 멈췄습니다. 잠시 뒤 다시 시도해 주세요"
             has("private") -> "비공개입니다"
             has("unavailable", "removed", "deleted") -> "삭제됐거나 볼 수 없는 영상입니다"
             // Cut off in the middle of connecting: how blocked sites look, and waiting does not help.

@@ -5,9 +5,11 @@ import com.h4ru.magpie.Pages
 import com.h4ru.magpie.Photos
 import com.h4ru.magpie.TweetParser
 import com.h4ru.magpie.Ytdlp
+import com.h4ru.magpie.finished
 import com.h4ru.magpie.withoutCopies
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.UUID
 import kotlin.concurrent.thread
 import kotlin.coroutines.resume
@@ -19,7 +21,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-class DownloadException(message: String) : Exception(message)
+open class DownloadException(message: String) : Exception(message)
+
+/** The files came but could not be put into the save folder. Asking the site again does not help. */
+class SaveException(message: String) : DownloadException(message)
 
 /** Runs the yt-dlp program for one link and moves what it made into the save folder. */
 object Engine {
@@ -33,7 +38,7 @@ object Engine {
         Tools.ensure { text, p -> if (text.isNotEmpty()) { listener.state(text); listener.progress(p) } }
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (Login.forUrl(url) == Login.X && (Login.X.loggedIn || Settings.firefox)) {
-            try { return attempt(url, listener, useLogin = false) } catch (_: DownloadException) {}
+            try { return attempt(url, listener, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
         }
         return attempt(url, listener, useLogin = true)
     }
@@ -47,7 +52,7 @@ object Engine {
         val jar = File(Paths.work, "$id.cookies")
         try {
             val login = Login.forUrl(url)
-            val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { useLogin && it.isFile }?.copyTo(jar)
+            val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { useLogin && it.isFile }?.let { Paths.privately(jar, it.readBytes()) }
             val cmd = buildList {
                 add(Tools.ytdlp.path)
                 addAll(Ytdlp.options(if (Settings.best) null else 1080, File(work, "%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s").path))
@@ -85,18 +90,18 @@ object Engine {
             }
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
             // Photos-only when video came through.
-            if (photos.isEmpty() && Gallery.after(ok, output, url)) {
-                val why = try { gallery(url, ok, cookies, work, listener, login?.label) } catch (e: IOException) {
-                    if (!ok) throw e
-                    null // the video is here and must not be lost over this
+            val linked = Photos.linked(pages.all, url)
+            if (photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
+                val why = try { gallery(linked ?: url, ok, cookies, work, listener, login?.label.takeIf { linked == null }) } catch (e: IOException) {
+                    if (!ok && finished(work).isEmpty()) throw e
+                    null // what is here must not be lost over this
                 }
-                if (!ok && work.listFiles().isNullOrEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
-            } else if (!ok) throw DownloadException(Ytdlp.explain(output, url, login?.label))
-            val made = withoutCopies(work.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }.sortedBy { it.name })
+                if (!ok && finished(work).isEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
+            } else if (!ok && (finished(work).isEmpty() || !useLogin)) throw DownloadException(Ytdlp.explain(output, url, login?.label))
+            val made = withoutCopies(finished(work))
             if (made.isEmpty()) throw DownloadException("받을 사진이나 영상이 없습니다 (생방송은 받을 수 없습니다)")
             listener.state("저장하는 중")
-            val dir = Settings.saveDir.apply { mkdirs() }
-            return made.map { f -> unique(dir, f.name).also { f.copyTo(it); f.delete() } }
+            return withContext(Dispatchers.IO) { store(made, Settings.saveDir) }
         } finally {
             jar.delete()
             // After a cancel the killed programs may hold their files for a moment.
@@ -151,6 +156,27 @@ object Engine {
         if (!p.isAlive) return
         p.descendants().forEach { it.destroyForcibly() }
         p.destroyForcibly()
+    }
+
+    /** All of [files] or none: a copy that broke off must not look like a video. */
+    private fun store(files: List<File>, dir: File): List<File> {
+        val done = mutableListOf<File>()
+        val part = File(dir, ".magpie-${UUID.randomUUID()}.part")
+        try {
+            dir.mkdirs()
+            for (f in files) {
+                f.copyTo(part)
+                // Two downloads may finish with the same name at the same moment.
+                synchronized(this) { done += unique(dir, f.name).also { Files.move(part.toPath(), it.toPath()) } }
+                f.delete()
+            }
+            return done
+        } catch (e: IOException) {
+            val full = dir.isDirectory && dir.usableSpace < files.sumOf { it.length() }
+            part.delete()
+            done.forEach { it.delete() }
+            throw SaveException(if (full) "저장 폴더에 남은 공간이 부족합니다" else "저장 폴더에 쓰지 못했습니다: ${e.message}")
+        }
     }
 
     private fun unique(dir: File, name: String): File {
