@@ -179,6 +179,16 @@ class SiteEngine(context: Context) {
         }
     }
 
+    suspend fun askGallery(url: String, options: List<String>): String {
+        prepare()
+        val cookies = File(app.cacheDir, "work/${UUID.randomUUID()}.cookies").apply { parentFile!!.mkdirs() }
+        try {
+            val login = writeCookies(url, cookies)
+            if (Links.galleryOnly(url) && "bsky.app" !in url && !Session.loggedIn()) throw ExtractException("X 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요")
+            return gallery.run(options + (login?.let { listOf("--cookies", it.path) } ?: emptyList()) + url) {}.second
+        } finally { cookies.delete() }
+    }
+
     private suspend fun prepare(listener: Listener) = setup.withLock {
         withContext(Dispatchers.IO) {
             if (!ready) {

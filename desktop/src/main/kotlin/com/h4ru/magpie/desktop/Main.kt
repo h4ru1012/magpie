@@ -1,6 +1,8 @@
 package com.h4ru.magpie.desktop
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +28,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -34,8 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.isTraySupported
 import androidx.compose.ui.window.rememberWindowState
 import com.h4ru.magpie.DownloadException
 import com.h4ru.magpie.Links
@@ -52,6 +60,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -63,23 +72,45 @@ fun main(args: Array<String>) {
         println("${login.label} 로그인 창을 엽니다. 로그인되면 저절로 닫힙니다")
         return println(kotlinx.coroutines.runBlocking { BrowserLogin.login(login) })
     }
+    if (Local.shown()) return
     thread(isDaemon = true) { Paths.removeOld(Settings.saveDir); BrowserLogin.removeOld() }
     Desk.lib.restore()
     application {
-        Window(
-            onCloseRequest = { Desk.lib.cancelAll(); Updater.onExit(); exitApplication() },
-            state = rememberWindowState(size = DpSize(560.dp, 760.dp)),
-            title = Paths.appName,
-            icon = remember { BitmapPainter(Desk::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) },
-        ) {
-            MagpieTheme(isSystemInDarkTheme()) { Screen() }
-            LaunchedEffect(Unit) { showInTaskbar(window) }
+        val prefs = Desk.lib.prefs
+        var open by remember { mutableStateOf(true) }
+        var front by remember { mutableIntStateOf(0) } // bumped to come to the front
+        val icon = remember { BitmapPainter(Desk::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) }
+        fun show() { open = true; front++ }
+        fun quit() { Desk.lib.cancelAll(); Updater.onExit(); exitApplication() }
+        if (prefs.tray && isTraySupported) Tray(icon, tooltip = Paths.appName, onAction = ::show) {
+            Item("열기", onClick = ::show)
+            Item("끝내기", onClick = ::quit)
         }
+        Window(
+            onCloseRequest = { if (prefs.tray && isTraySupported) open = false else quit() },
+            state = rememberWindowState(size = DpSize(560.dp, 760.dp)), visible = open, title = Paths.appName, icon = icon,
+        ) {
+            MagpieTheme(isSystemInDarkTheme()) { Box(Modifier.fillMaxSize().dragAndDropTarget({ true }, remember { Dropped })) { Screen() } }
+            LaunchedEffect(Unit) { showInTaskbar(window) }
+            LaunchedEffect(front) { if (front > 0) { if (window.isMinimized) window.isMinimized = false; window.toFront(); window.requestFocus() } }
+        }
+        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Local.start(::show) } }
         LaunchedEffect(Unit) { Updater.watch() }
         LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Desk.watchClipboard() } }
+        LaunchedEffect(Unit) { while (true) { withContext(Dispatchers.Default) { Desk.lib.subs.look() }; delay(10 * 60_000L) } }
     }
     // Do not wait for a download thread: the installer may be waiting for this process to end.
     kotlin.system.exitProcess(0)
+}
+
+/** Links dragged here from a browser. */
+@OptIn(ExperimentalComposeUiApi::class)
+private object Dropped : DragAndDropTarget {
+    override fun onDrop(event: DragAndDropEvent): Boolean {
+        val data = event.awtTransferable
+        val text = runCatching { data.getTransferData(DataFlavor.stringFlavor) as String }.getOrNull() ?: return false
+        return Desk.lib.offer(text).also { if (!it) Desk.say("링크를 찾지 못했습니다") }
+    }
 }
 
 /** How far the downloads are, on the button in the taskbar. It blinks when all are done and the window is not in front. */
@@ -165,6 +196,15 @@ private fun SettingsPage(shell: Shell, onBack: () -> Unit) {
             SettingTitle("받기")
             WantSettings(prefs)
             SettingSwitch("복사하면 바로 받기", "다른 앱에서 링크를 복사하면 받기 시작합니다", prefs.clip) { prefs.clip = !prefs.clip }
+            if (remember { isTraySupported }) SettingSwitch("창을 닫아도 계속 받기", "작업 표시줄 오른쪽 트레이에 남습니다", prefs.tray) { prefs.tray = !prefs.tray }
+            SettingSwitch("브라우저 확장에서 받기", "크롬·브레이브·엣지에서 보던 페이지를 바로 보냅니다", prefs.extension) { prefs.extension = !prefs.extension }
+            if (prefs.extension) SettingRow("브라우저 확장 설치하기") {
+                val dir = Local.unpackExtension()
+                Desk.copy(dir.path)
+                shell.dialog = {
+                    Ask("브라우저 확장 설치하기", "1. 브라우저 주소창에 chrome://extensions 를 엽니다 (브레이브는 brave://extensions).\n2. 오른쪽 위 '개발자 모드'를 켭니다.\n3. '압축해제된 확장 프로그램을 로드합니다'를 누르고 아래 폴더를 고릅니다. 주소는 복사해 두었습니다.\n\n${dir.path}", "폴더 열기", { shell.dialog = null }) { shell.dialog = null; open(dir) }
+                }
+            }
             SettingRow("저장 폴더 바꾸기", saveDir.path) { chooseDir(saveDir)?.let { saveDir = it; Settings.saveDir = it } }
             SettingRow("저장 폴더 열기") { open(saveDir.apply { mkdirs() }) }
             ListSettings(lib, shell)
@@ -177,6 +217,7 @@ private fun SettingsPage(shell: Shell, onBack: () -> Unit) {
                     }
                 }
             }
+            if (Login.X.loggedIn) SettingRow("X 북마크·좋아요 받기") { shell.dialog = { SavedOnXDialog(lib) { shell.dialog = null; if (lib.asking.isNotEmpty()) onBack() } } }
             SiteField(site, { site = it }, !loggingIn) {
                 val host = Links.site(site)
                 if (host == null) note = "사이트 주소를 확인해 주세요"

@@ -48,17 +48,26 @@ object Links {
         return host + rest.substringBefore('?').trimEnd('/') + if (query.isEmpty()) "" else "?" + query.joinToString("&")
     }
 
+    private val X = Regex("""(?:x|twitter)\.com/(?:i/bookmarks|(?!(?:home|explore|search|settings|messages|notifications|compose|login|i)(?:[/?#]|$))\w{1,15}(?:/(?:media|likes))?)/?([?#].*)?""", RegexOption.IGNORE_CASE)
+    private fun plain(url: String) = url.substringAfter("://").removePrefix("www.").removePrefix("m.").removePrefix("mobile.")
+
+    /** Lists that yt-dlp does not know at all. */
+    fun galleryOnly(url: String) = X.matches(plain(url)) || plain(url).startsWith("bsky.app/profile/") && isList(url)
+
     private val LISTS = listOf(
         Regex("""youtube\.com/playlist\?.*""", RegexOption.IGNORE_CASE),
         Regex("""youtube\.com/(@[^/?#]+|channel/[^/?#]+|c/[^/?#]+|user/[^/?#]+)(/(videos|shorts|streams|featured|playlists)?)?([?#].*)?""", RegexOption.IGNORE_CASE),
         Regex("""tiktok\.com/@[^/?#]+/?([?#].*)?""", RegexOption.IGNORE_CASE),
         Regex("""vimeo\.com/(showcase|channels|album)/[^/?#]+/?([?#].*)?""", RegexOption.IGNORE_CASE),
         Regex("""soundcloud\.com/[^/?#]+(/(tracks|sets/[^/?#]+|albums|sets))?/?([?#].*)?""", RegexOption.IGNORE_CASE),
+        Regex("""instagram\.com/(?!(?:p|reel|reels|stories|explore|accounts|tv|share|direct)(?:/|$))[\w.]+/?([?#].*)?""", RegexOption.IGNORE_CASE),
+        Regex("""bsky\.app/profile/[^/?#]+/?([?#].*)?""", RegexOption.IGNORE_CASE),
+        X,
         Regex("""twitch\.tv/[^/?#]+/(videos|clips)([?#].*)?""", RegexOption.IGNORE_CASE),
     )
 
     /** Whether [url] is known to be a whole account or playlist and not one post. */
-    fun isList(url: String): Boolean = url.substringAfter("://").removePrefix("www.").removePrefix("m.").let { u -> LISTS.any { it.matches(u) } }
+    fun isList(url: String): Boolean = plain(url).let { u -> LISTS.any { it.matches(u) } }
 
     /** Without the punctuation of the sentence around it. A bracket that was opened inside the link belongs to it. */
     private fun bare(link: String): String {

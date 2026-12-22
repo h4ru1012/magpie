@@ -7,7 +7,7 @@ import org.junit.Test
 
 class WantTest {
     @Test fun keptAsJson() {
-        for (w in listOf(Want(), Want(true, null, true, 200, 300, true, true, true, 500, Naming.DATE_TITLE, Folders.AUTHOR), Want(from = 0)))
+        for (w in listOf(Want(), Want(true, null, true, 200, 300, true, true, true, true, 500, Naming.DATE_TITLE, Folders.AUTHOR), Want(from = 0)))
             assertEquals(w, Want.of(org.json.JSONObject(w.json().toString())))
     }
 

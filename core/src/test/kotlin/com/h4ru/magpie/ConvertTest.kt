@@ -24,6 +24,20 @@ class ConvertTest {
         assertNull(Convert.shrink("a", "b", Facts(7200.0, 1920, 1080, 30.0, true), 10))
     }
 
+    @Test fun accounts() {
+        val l = Listing.gallery("""[twitter][warning] slow
+[
+  [2, {"category":"twitter","tweet_id":5}],
+  [3, "https://pbs.twimg.com/a", {"category":"twitter","tweet_id":5,"author":{"name":"nasa"},"content":"hi\nyou"}],
+  [3, "https://pbs.twimg.com/b", {"category":"twitter","tweet_id":6,"author":{"name":"nasa"},"content":""}]
+]""")
+        assertEquals(listOf("https://x.com/i/status/5", "https://x.com/i/status/6"), l.entries.map { it.url })
+        assertEquals("nasa", l.title)
+        assertTrue(Listing.gallery("[gallery-dl][error] Unsupported URL").entries.isEmpty())
+        assertEquals("https://x.com/nasa/media", Gallery.whole("https://x.com/nasa?s=1"))
+        assertEquals("https://x.com/i/bookmarks", Gallery.whole("https://x.com/i/bookmarks"))
+    }
+
     @Test fun listing() {
         val l = Listing.read("""WARNING: x
 {"title":"c","entries":[{"_type":"playlist","entries":[{"_type":"url","url":"https://youtu.be/jNQXAC9IVRw","title":"a","duration":19.0},{"_type":"url","url":"https://youtu.be/jNQXAC9IVRx","title":null}]}]}""")!!

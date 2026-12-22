@@ -86,6 +86,9 @@ interface Host {
     /** What yt-dlp says with [options] about [url]. */
     suspend fun ask(url: String, options: List<String>): String
 
+    /** What gallery-dl says. */
+    suspend fun askGallery(url: String, options: List<String>): String
+
     /** Exit code and output. */
     suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String>
     /** A new folder that nobody else uses. */
@@ -97,6 +100,12 @@ interface Host {
 
     fun look(at: String): Kept
     fun exists(file: Kept): Boolean
+    /** Everything in the save folder. */
+    suspend fun saved(): List<Kept>
+    /** The same for files with the same content, null when it cannot be read. */
+    suspend fun hash(file: Kept): String?
+    /** Whether [delete] only moves to the recycle bin. */
+    val trash: Boolean get() = false
     /** False when it is still there. */
     fun delete(file: Kept): Boolean
     /** Called when the first download starts and when the last one ends. */
@@ -108,6 +117,9 @@ interface Host {
     fun browse(url: String)
     fun copy(text: String)
     fun paste(): String?
+    /** Lets the user say where to write [text] to, or read it from. */
+    fun export(name: String, text: String)
+    fun import(then: (String) -> Unit)
     suspend fun picture(file: Kept, size: Int): ImageBitmap?
     /** For a file that is not saved yet. */
     suspend fun picture(file: File, size: Int): ImageBitmap?
@@ -135,6 +147,22 @@ class Prefs(private val host: Host) {
     var grid by flag("grid")
     /** Desktop: download links as soon as they are copied. */
     var clip by flag("clip")
+    /** Desktop: closing the window leaves the app in the tray. */
+    var tray by flag("tray")
+    /** Desktop: take links from the browser extension. */
+    var extension by flag("extension")
+    /** Android: wait for a network that costs nothing. */
+    var wifi by flag("wifi")
+    /** Android: ask for the fingerprint. */
+    var lock by flag("lock")
+
+    fun backup(): JSONObject = JSONObject().put("want", want.json()).put("ask", ask).put("parallel", parallel).put("retry", retry).put("grid", grid).put("clip", clip).put("wifi", wifi)
+
+    fun restore(o: JSONObject) {
+        o.optJSONObject("want")?.let { want = Want.of(it) }
+        ask = o.optBoolean("ask", ask); parallel = o.optInt("parallel", parallel).coerceIn(1, 5); retry = o.optBoolean("retry", retry)
+        grid = o.optBoolean("grid", grid); clip = o.optBoolean("clip", clip); wifi = o.optBoolean("wifi", wifi)
+    }
 }
 
 /** The download list. It belongs to the process and not to a window. */
@@ -247,7 +275,9 @@ class Library(val host: Host) {
 
     fun change(item: Item, change: Item.() -> Unit) { item.change(); save() }
 
-    @Synchronized fun save() = host.writeHistory(JSONArray(items.toList().map(::json)).toString())
+    fun items() = JSONArray(items.toList().map(::json))
+    @Synchronized fun save() = host.writeHistory(items().toString())
+    val subs = Subs(this)
 
     private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial)
         // Read again only when the app was closed in the middle.
@@ -257,8 +287,10 @@ class Library(val host: Host) {
 
     fun restore() {
         val all = host.readHistory()?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return
-        for (n in 0 until all.length()) all.optJSONObject(n)?.let(::item)?.let(items::add)
+        items.addAll(read(all))
     }
+
+    fun read(all: JSONArray): List<Item> = (0 until all.length()).mapNotNull { n -> all.optJSONObject(n)?.let(::item) }
 
     private fun item(o: JSONObject): Item? {
         fun s(key: String) = o.opt(key)?.takeIf { it != JSONObject.NULL }?.toString()?.ifEmpty { null }

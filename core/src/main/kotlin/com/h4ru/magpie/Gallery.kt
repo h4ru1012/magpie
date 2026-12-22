@@ -20,6 +20,12 @@ object Gallery {
         if (cookies != null) { add("--cookies"); add(cookies) }
     }
 
+    /** Tells about the posts of an account and downloads nothing. */
+    fun listing(most: Int): List<String> = listOf("--config-ignore", "--no-input", "--no-colors", "-J", "--range", "1-$most", "-o", "sleep-request=1.5")
+
+    /** X keeps an account's pictures and videos on a page of their own. */
+    fun whole(url: String): String = if (Regex("""https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/\w+/?(?:[?#].*)?""", RegexOption.IGNORE_CASE).matches(url)) url.substringBefore('?').substringBefore('#').trimEnd('/') + "/media" else url
+
     /**
      * Whether something is missing after it ended with [code] and saved [count] files. When yt-dlp got
      * the video, a site that gallery-dl does not know or that has no photos is no loss.

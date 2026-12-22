@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.media.ThumbnailUtils
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Size
@@ -16,6 +17,9 @@ import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -30,8 +34,15 @@ import com.h4ru.magpie.ui.Library
 import com.h4ru.magpie.ui.Listener
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -45,13 +56,45 @@ class Phone private constructor(private val app: Context) : Host {
     private val sites = SiteEngine(app)
     val extractor = Extractor(app)
     val lib = Library(this)
+    /** The screen, while there is one. */
+    var screen: MainActivity? = null
+
+    /** The folder the user chose, as Android's address of it. */
+    var tree by mutableStateOf(settings.getString(TREE, null)?.let(Uri::parse))
+        private set
+
+    fun chooseTree(uri: Uri?) {
+        tree?.let { runCatching { app.contentResolver.releasePersistableUriPermission(it, READ_WRITE) } }
+        uri?.let { app.contentResolver.takePersistableUriPermission(it, READ_WRITE) }
+        tree = uri
+        downloads.tree = uri
+        settings.edit { putString(TREE, uri?.toString()) }
+    }
+
+    init { downloads.tree = tree }
 
     override fun get(key: String): String? = settings.all[key]?.toString() // some were kept as Boolean before 0.7
     override fun put(key: String, value: String) = settings.edit { putString(key, value) }
     override fun readHistory(): String? = settings.getString(HISTORY, null)
     override fun writeHistory(text: String) = settings.edit { putString(HISTORY, text) }
 
+    /** Whether the network now costs nothing. */
+    private fun free(): Boolean = app.getSystemService(ConnectivityManager::class.java).let { it.activeNetwork != null && !it.isActiveNetworkMetered }
+
     override suspend fun download(item: Item, listener: Listener): Got {
+        while (true) {
+            while (lib.prefs.wifi && !free()) { listener.progress(null); listener.state("와이파이를 기다리는 중"); delay(3000) }
+            var lost = false
+            try {
+                return coroutineScope {
+                    val watch = launch { while (!lib.prefs.wifi || free()) delay(2000); lost = true; this@coroutineScope.cancel("와이파이가 끊겼습니다") }
+                    get(item, listener).also { watch.cancel() }
+                }
+            } catch (e: CancellationException) { currentCoroutineContext().ensureActive(); if (!lost) throw e } // else wait for the next one
+        }
+    }
+
+    private suspend fun get(item: Item, listener: Listener): Got {
         val tweet = TweetParser.tweetId(item.url)
         // Cutting and sound need ffmpeg, which works with yt-dlp only.
         return if (tweet != null && !item.sound && !item.want.cut && Extractor.works) tweet(item, tweet, listener) else site(item, listener)
@@ -60,11 +103,13 @@ class Phone private constructor(private val app: Context) : Host {
     private suspend fun tweet(item: Item, id: String, listener: Listener): Got {
         listener.state("사진·영상 찾는 중")
         val want = item.want
+        if (Session.loggedIn()) delay(Pace.wait(System.currentTimeMillis()))
         val found = extractor.extract(id, want.height)
         val text = found.text.orEmpty().replace(Regex("https://t\\.co/\\w+"), "").trim()
         listOfNotNull(found.author?.let { "@$it" }, found.text?.replace('\n', ' ')).joinToString("  ").ifEmpty { null }?.let(listener::title)
         val info = Info("Twitter", id, text.lineSequence().first(), found.author.orEmpty(), TweetParser.date(id), text, "https://x.com/i/status/$id")
         val folder = info.folder(want.folders)
+        val place = Place(folder, want.hidden)
         val count = found.videos.size + found.photos.size
         fun name(i: Int) = info.fileName(downloads.name(id, found.author, i), want.naming)
 
@@ -73,18 +118,18 @@ class Phone private constructor(private val app: Context) : Host {
         val files = item.files.filter { !it.made && it.kind != Kind.TEXT }.takeWhile(::exists).take(count).toMutableList()
         for (i in files.size until count) {
             listener.state(if (count == 1) "받는 중" else "받는 중 ${i + 1}/$count")
-            val uri = found.videos.getOrNull(i)?.let { v -> downloads.save(name(i), folder, v) { listener.progress((i + it) / count) } }
-                ?: downloads.savePhoto(name(i), folder, found.photos[i - found.videos.size])
+            val uri = found.videos.getOrNull(i)?.let { v -> downloads.save(name(i), place, v) { listener.progress((i + it) / count) } }
+                ?: downloads.savePhoto(name(i), place, found.photos[i - found.videos.size])
             files += look(uri.toString())
             listener.kept(files.last())
         }
-        if (want.text) files += texts(info, name(0), folder)
+        if (want.text) files += texts(info, name(0), folder, want.hidden)
         return Got(files, false)
     }
 
-    private suspend fun texts(info: Info, name: String, folder: String): Kept {
+    private suspend fun texts(info: Info, name: String, folder: String, hidden: Boolean): Kept {
         val file = File(app.cacheDir, "about-${UUID.randomUUID()}.txt").apply { writeText(info.asText()) }
-        try { return look(downloads.save(Ready(file, name.substringBeforeLast('.') + ".txt", folder)).toString()) } finally { file.delete() }
+        try { return look(downloads.save(Ready(file, name.substringBeforeLast('.') + ".txt", folder), hidden).toString()) } finally { file.delete() }
     }
 
     private suspend fun picked(id: String, found: ParseResult.Found, listener: Listener, want: Want, info: Info, name: (Int) -> String): Got {
@@ -102,8 +147,8 @@ class Phone private constructor(private val app: Context) : Host {
             val chosen = listener.choose(all)
             listener.state("저장하는 중")
             val folder = info.folder(want.folders)
-            val files = chosen.map { f -> look(downloads.save(Ready(f, name(all.indexOf(f)).substringBeforeLast('.') + "." + f.extension, folder)).toString()) }
-            return Got(if (want.text) files + texts(info, name(0), folder) else files, false)
+            val files = chosen.map { f -> look(downloads.save(Ready(f, name(all.indexOf(f)).substringBeforeLast('.') + "." + f.extension, folder), want.hidden).toString()) }
+            return Got(if (want.text) files + texts(info, name(0), folder, want.hidden) else files, false)
         } finally { dir.deleteRecursively() }
     }
 
@@ -116,7 +161,7 @@ class Phone private constructor(private val app: Context) : Host {
             val new = mutableListOf<Uri>()
             var saved = false
             try {
-                files.forEach { r -> all += had.firstOrNull { downloads.same(Uri.parse(it.at), r.file) } ?: look(downloads.save(r).also { new += it }.toString()) }
+                files.forEach { r -> all += had.firstOrNull { downloads.same(Uri.parse(it.at), r.file) } ?: look(downloads.save(r, item.want.hidden).also { new += it }.toString()) }
                 saved = true
             } finally { if (!saved) new.forEach(downloads::delete) }
             got = all
@@ -125,6 +170,9 @@ class Phone private constructor(private val app: Context) : Host {
     }
 
     override suspend fun ask(url: String, options: List<String>): String = sites.ask(url, options)
+    override suspend fun askGallery(url: String, options: List<String>): String = sites.askGallery(url, options)
+    override suspend fun saved(): List<Kept> = withContext(Dispatchers.IO) { downloads.all().map { look(it.toString()) } }
+    override suspend fun hash(file: Kept): String? = downloads.hash(Uri.parse(file.at))
     override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String> { sites.prepare(); return Ffmpeg.run(app, args, line) }
     override fun workDir() = File(app.cacheDir, "make/${UUID.randomUUID()}").apply { mkdirs() }
 
@@ -137,7 +185,7 @@ class Phone private constructor(private val app: Context) : Host {
         } finally { dir.deleteRecursively() }
     }
 
-    override suspend fun keep(item: Item, file: File, name: String): Kept = look(downloads.save(Ready(file, name, "")).toString())
+    override suspend fun keep(item: Item, file: File, name: String): Kept = look(downloads.save(Ready(file, name, ""), item.want.hidden).toString())
 
     override fun look(at: String): Kept {
         val (name, bytes) = runCatching {
@@ -154,16 +202,18 @@ class Phone private constructor(private val app: Context) : Host {
     override fun busy(on: Boolean) = if (on) KeepAliveService.start(app) else KeepAliveService.stop(app)
 
     override fun finished(item: Item) {
-        if (item.error == null) say("${item.media.size}개를 저장했습니다" + if (item.partial) ". ${Library.PARTIAL}" else "") else say(item.error!!)
+        if (screen?.seen != true) Notices.done(this, app, item)
+        else if (item.error == null) say("${item.media.size}개를 저장했습니다" + if (item.partial) ". ${Library.PARTIAL}" else "") else say(item.error!!)
     }
 
     override fun say(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
 
     private fun show(intent: Intent) = try { app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: ActivityNotFoundException) { say("열 수 있는 앱이 없습니다") }
 
-    override fun open(file: Kept) = show(
-        Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(file.at), Downloads.mime(file.name) ?: app.contentResolver.getType(Uri.parse(file.at)) ?: "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-    )
+    override fun open(file: Kept) = show(viewing(file))
+
+    fun viewing(file: Kept): Intent =
+        Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(file.at), Downloads.mime(file.name) ?: app.contentResolver.getType(Uri.parse(file.at)) ?: "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
     // Through the chooser: the app that opens the link by itself is often the one it was shared from, or this one.
     override fun browse(url: String) = show(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -171,7 +221,10 @@ class Phone private constructor(private val app: Context) : Host {
     override fun copy(text: String) = app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, text))
     override fun paste(): String? = app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
 
-    fun share(files: List<Kept>) {
+    override fun export(name: String, text: String) { screen?.export(name, text) }
+    override fun import(then: (String) -> Unit) { screen?.import(then) }
+
+    fun sharing(files: List<Kept>): Intent {
         val uris = files.map { Uri.parse(it.at) }
         val types = files.map { (Downloads.mime(it.name) ?: "video/mp4").substringBefore('/') }.distinct()
         val send = (if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
@@ -179,11 +232,12 @@ class Phone private constructor(private val app: Context) : Host {
             .setType(if (types.size == 1) types[0] + "/*" else "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         // The receiving app may only read what is in the clip.
         send.clipData = ClipData.newRawUri(null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
-        show(Intent.createChooser(send, null))
+        return Intent.createChooser(send, null)
     }
 
     override suspend fun picture(file: Kept, size: Int): ImageBitmap? = withContext(Dispatchers.IO) {
         val uri = Uri.parse(file.at)
+        downloads.hidden(file.at)?.let { return@withContext thumbnail(it, size)?.asImageBitmap() }
         runCatching {
             if (size == 0) ImageDecoder.decodeBitmap(ImageDecoder.createSource(app.contentResolver, uri)) { d, info, _ ->
                 val longest = maxOf(info.size.width, info.size.height)
@@ -212,10 +266,39 @@ class Phone private constructor(private val app: Context) : Host {
         }
     }, modifier, onRelease = { it.stopPlayback() })
 
-    override fun actions(item: Item) = listOf(Action("공유") { share(item.files.filter(::exists)) })
+    override fun actions(item: Item): List<Action> {
+        val inside = item.files.any { downloads.hidden(it.at) != null }
+        return listOf(
+            Action("공유") { show(sharing(item.files.filter(::exists))) },
+            Action(if (inside) "갤러리로 꺼내기" else "비공개로 옮기기", more = true) { move(item, !inside) },
+        )
+    }
+
+    /** Copies first and deletes after that, so that nothing gets lost in between. */
+    private fun move(item: Item, hide: Boolean) {
+        if (item.making != null) return
+        item.making = "옮기는 중"
+        item.makingJob = scope.launch {
+            try {
+                var left = 0
+                val moved = item.files.map { f ->
+                    if (!exists(f) || (downloads.hidden(f.at) != null) == hide) return@map f
+                    val new = withPath(f) { look(downloads.save(Ready(File(it), f.name, ""), hide).toString()) }
+                    if (!delete(f)) left++
+                    new.copy(made = f.made)
+                }
+                lib.change(item) { files = moved; want = want.copy(hidden = hide) }
+                say(if (left > 0) "옮겼지만 원래 파일 ${left}개를 지우지 못했습니다" else if (hide) "비공개로 옮겼습니다. 앱을 지우면 이 파일도 사라집니다" else "갤러리로 옮겼습니다")
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { say("옮기지 못했습니다: ${e.message}") } finally { item.making = null }
+        }
+    }
+
+    fun plan() = WatchJob.plan(app, lib.subs.all.isNotEmpty(), lib.prefs.wifi)
 
     companion object {
         private const val HISTORY = "history"
+        private const val TREE = "tree"
+        private const val READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         private var instance: Phone? = null
 
         /** Main thread only. */

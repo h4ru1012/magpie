@@ -8,6 +8,7 @@ import com.h4ru.magpie.Ytdlp
 import com.h4ru.magpie.Updates
 import com.h4ru.magpie.DownloadException
 import com.h4ru.magpie.SaveException
+import com.h4ru.magpie.Pace
 import com.h4ru.magpie.recordings
 import com.h4ru.magpie.ui.Listener
 import com.h4ru.magpie.Info
@@ -42,6 +43,7 @@ object Engine {
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (Login.forUrl(url) == Login.X && (Login.X.loggedIn || Settings.firefox)) {
             try { return attempt(url, listener, want, had, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
+            kotlinx.coroutines.delay(Pace.wait(System.currentTimeMillis()))
         }
         return attempt(url, listener, want, had, useLogin = true)
     }
@@ -59,6 +61,17 @@ object Engine {
                 if (cookies != null) { add("--cookies"); add(cookies.path) }
                 add("--"); add(url)
             }) { true }.second
+        } finally { jar.delete() }
+    }
+
+    suspend fun askGallery(url: String, options: List<String>): String {
+        if (!Tools.ensureGallery { _, _ -> }) throw DownloadException("사진 받기 도구를 준비하지 못했습니다. 잠시 뒤 다시 시도해 주세요")
+        val jar = File(Paths.work, "${Paths.runName()}.cookies")
+        try {
+            val login = Login.forUrl(url)
+            val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { it.isFile }?.let { Paths.privately(jar, it.readBytes()) }
+            if (cookies == null && login == Login.X) throw DownloadException("X 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요")
+            return run(listOf(Tools.gallerydl.path) + options + (cookies?.let { listOf("--cookies", it.path) } ?: emptyList()) + url, keep = 200_000) { true }.second
         } finally { jar.delete() }
     }
 
@@ -183,7 +196,7 @@ object Engine {
     }
 
     /** Runs a program and returns its exit code and last lines. [line] says whether a line is worth keeping. */
-    internal suspend fun run(cmd: List<String>, started: (Process) -> Unit = {}, line: (String) -> Boolean): Pair<Int, String> {
+    internal suspend fun run(cmd: List<String>, started: (Process) -> Unit = {}, keep: Int = 40, line: (String) -> Boolean): Pair<Int, String> {
         val tail = ArrayDeque<String>()
         val p = ProcessBuilder(cmd).redirectErrorStream(true).apply {
             environment()["PYTHONIOENCODING"] = "utf-8"
@@ -197,7 +210,7 @@ object Engine {
                 thread(isDaemon = true, name = "tool") {
                     try {
                         p.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                            for (l in lines) if (line(l)) synchronized(tail) { if (tail.size > 40) tail.removeFirst(); tail.addLast(l) }
+                            for (l in lines) if (line(l)) synchronized(tail) { if (tail.size > keep) tail.removeFirst(); tail.addLast(l) }
                         }
                         cont.resume(p.waitFor())
                     } catch (e: Exception) {

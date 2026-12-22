@@ -70,8 +70,8 @@ class LinksTest {
     }
 
     @Test fun wholeAccounts() {
-        for (l in listOf("https://www.youtube.com/@NASA", "https://youtube.com/@NASA/videos", "https://www.youtube.com/playlist?list=PL1", "https://www.tiktok.com/@a?lang=ko")) assertTrue(l, Links.isList(l))
-        for (l in listOf("https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PL1", "https://www.youtube.com/@NASA/live", "https://www.tiktok.com/@a/video/1", "https://youtu.be/jNQXAC9IVRw")) assertFalse(l, Links.isList(l))
+        for (l in listOf("https://www.youtube.com/@NASA", "https://youtube.com/@NASA/videos", "https://www.youtube.com/playlist?list=PL1", "https://www.tiktok.com/@a?lang=ko", "https://x.com/NASA", "https://x.com/i/bookmarks", "https://twitter.com/a_b/likes", "https://www.instagram.com/nasa/")) assertTrue(l, Links.isList(l))
+        for (l in listOf("https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PL1", "https://www.youtube.com/@NASA/live", "https://www.tiktok.com/@a/video/1", "https://x.com/a/status/1", "https://x.com/home", "https://x.com/i/status/12", "https://www.instagram.com/p/AbC/", "https://www.instagram.com/reel/AbC/", "https://youtu.be/jNQXAC9IVRw")) assertFalse(l, Links.isList(l))
     }
 
     @Test fun sharedNames() {

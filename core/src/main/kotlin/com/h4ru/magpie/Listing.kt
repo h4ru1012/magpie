@@ -1,5 +1,6 @@
 package com.h4ru.magpie
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** What is behind a link, told before anything is downloaded. */
@@ -20,6 +21,36 @@ class Listing(val title: String, /** Empty for a single post. */ val entries: Li
             collect(o, entries)
             val (sizes, sound) = sizes(o)
             return Listing(o.optString("title"), entries.distinctBy { Links.key(it.url) }, sizes, sound, o.optDouble("duration", 0.0).let { if (it.isNaN()) 0 else it.toInt() })
+        }
+
+        /** From gallery-dl's -j output: a list of [kind, address, facts]. */
+        fun gallery(output: String): Listing {
+            val from = output.indexOf("\n[").let { if (output.startsWith("[") && !output.startsWith("[gallery")) 0 else it + 1 }
+            var a: JSONArray? = null
+            // Warnings may stand before it, and they begin with a bracket too.
+            var at = from
+            while (at in 0 until output.length) {
+                a = runCatching { JSONArray(output.substring(at)) }.getOrNull()?.takeIf { it.length() == 0 || it.optJSONArray(0) != null }
+                if (a != null) break
+                at = output.indexOf("\n[", at).let { if (it < 0) output.length else it + 1 }
+            }
+            val out = mutableListOf<Entry>()
+            var who = ""
+            for (i in 0 until (a?.length() ?: 0)) {
+                val o = a?.optJSONArray(i)?.let { it.optJSONObject(it.length() - 1) } ?: continue
+                fun s(key: String) = o.opt(key)?.takeIf { it != JSONObject.NULL && it !is JSONObject }?.toString().orEmpty()
+                val author = o.optJSONObject("author") ?: o.optJSONObject("user")
+                val url = when (s("category")) {
+                    "twitter" -> s("tweet_id").ifEmpty { null }?.let { "https://x.com/i/status/$it" }
+                    "bluesky" -> s("post_id").ifEmpty { null }?.let { "https://bsky.app/profile/${author?.optString("handle")}/post/$it" }
+                    else -> listOf("post_url", "webpage_url", "permalink").map(::s).firstOrNull { Links.host(it) != null }
+                } ?: continue
+                val name = author?.optString("handle")?.ifEmpty { null } ?: author?.optString("name") ?: s("username")
+                if (who.isEmpty()) who = name
+                val text = listOf("content", "text", "description", "title").map(::s).firstOrNull { it.isNotBlank() }?.replace('\n', ' ')
+                out += Entry(url, (if (name.isEmpty()) "" else "@$name  ") + (text ?: url), 0)
+            }
+            return Listing(who, out.distinctBy { it.url }, emptyMap(), 0, 0)
         }
 
         /** An account's page has its videos, shorts and streams as lists inside the list. */

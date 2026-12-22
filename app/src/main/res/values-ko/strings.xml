@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">까치</string>
+    <string name="tile">복사한 링크 받기</string>
 </resources>

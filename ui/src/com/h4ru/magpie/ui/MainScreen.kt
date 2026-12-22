@@ -188,7 +188,7 @@ private fun ItemRow(lib: Library, shell: Shell, item: Item) {
     val detail = when (status) {
         Status.Busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
         Status.Failed -> item.error.orEmpty()
-        Status.Done -> item.making ?: if (!there) "파일을 옮겼거나 지웠습니다" else listOfNotNull(
+        Status.Done -> item.making ?: if (item.files.isEmpty()) "이 기기에는 파일이 없습니다" else if (!there) "파일을 옮겼거나 지웠습니다" else listOfNotNull(
             "★".takeIf { item.fav }, "소리".takeIf { item.sound }, Library.PARTIAL.takeIf { item.partial }, "${item.media.size}개".takeIf { item.media.size > 1 },
             sizeText(item.files.sumOf { it.bytes }), item.tags.joinToString(" ") { "#$it" }.ifEmpty { null },
         ).joinToString(" · ")
@@ -208,6 +208,7 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
     item.making?.let { return listOf(Action("변환 멈추기") { item.makingJob?.cancel() }) }
     return buildList {
         if (item.error != null || item.partial) add(Action(if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { lib.start(item) })
+        if (item.error == null && !item.partial && !there) add(Action("다시 받기") { lib.start(item) })
         if (there) add(Action("열기") { view(lib, shell, item) })
         if (there) addAll(host.actions(item))
         add(Action(if (item.fav) "즐겨찾기 풀기" else "즐겨찾기", more = true) { lib.change(item) { fav = !fav } })
@@ -222,7 +223,7 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
         add(Action("링크 복사", more = true) { host.copy(item.url); host.say("링크를 복사했습니다") })
         add(Action("목록에서 지우기", more = true) { lib.remove(item) })
         if (there) add(Action("파일까지 지우기", more = true, bad = true) {
-            shell.confirm("파일까지 지우기", "${item.shown}\n\n파일 ${item.files.size}개를 이 기기에서 지웁니다. 되돌릴 수 없습니다.", "지우기") { lib.removeWithFiles(item) }
+            shell.confirm("파일까지 지우기", "${item.shown}\n\n파일 ${item.files.size}개를 ${if (host.trash) "휴지통으로 보냅니다." else "이 기기에서 지웁니다. 되돌릴 수 없습니다."}", "지우기") { lib.removeWithFiles(item) }
         })
     }
 }

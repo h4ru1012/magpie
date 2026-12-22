@@ -22,6 +22,8 @@ data class Want(
     val live: Boolean = false,
     /** When a post has several files, let the user choose which to keep. */
     val pick: Boolean = false,
+    /** Android: where no other app sees it. */
+    val hidden: Boolean = false,
     /** KB a second, 0 for no limit. */
     val rate: Int = 0,
     val naming: Naming = Naming.ID,
@@ -30,7 +32,7 @@ data class Want(
     val cut get() = from != null || to != null
 
     fun json(): JSONObject = JSONObject().put("sound", sound).put("height", height ?: 0).put("subs", subs).put("from", from).put("to", to)
-        .put("text", text).put("live", live).put("pick", pick).put("rate", rate).put("naming", naming.name).put("folders", folders.name)
+        .put("text", text).put("live", live).put("pick", pick).put("hidden", hidden).put("rate", rate).put("naming", naming.name).put("folders", folders.name)
 
     companion object {
         val HEIGHTS = listOf(null, 2160, 1440, 1080, 720, 480, 360)
@@ -39,7 +41,7 @@ data class Want(
         fun of(o: JSONObject): Want = Want(
             o.optBoolean("sound"), o.optInt("height", 1080).takeIf { it > 0 }, o.optBoolean("subs"),
             if (o.has("from")) o.optInt("from") else null, if (o.has("to")) o.optInt("to") else null,
-            o.optBoolean("text"), o.optBoolean("live"), o.optBoolean("pick"), o.optInt("rate"),
+            o.optBoolean("text"), o.optBoolean("live"), o.optBoolean("pick"), o.optBoolean("hidden"), o.optInt("rate"),
             Naming.entries.firstOrNull { it.name == o.optString("naming") } ?: Naming.ID,
             Folders.entries.firstOrNull { it.name == o.optString("folders") } ?: Folders.NONE,
         )

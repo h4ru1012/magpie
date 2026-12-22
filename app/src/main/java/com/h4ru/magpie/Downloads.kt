@@ -1,12 +1,15 @@
 package com.h4ru.magpie
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -17,22 +20,29 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+/** Where a file goes: a folder below the save folder, or [hidden] in the app. */
+class Place(val folder: String, val hidden: Boolean)
+
 /**
  * Saves into Movies/Magpie, photos into Pictures/Magpie. Android's DownloadManager is not used: X's video host sends
  * no ETag, and without one DownloadManager gives up (error 1008) at the first interruption.
  */
-class Downloads(context: Context) {
+class Downloads(private val context: Context) {
     private val resolver = context.contentResolver
+    private val private = File(context.filesDir, "private")
+
+    /** The folder the user chose to save into, null for Android's own. */
+    var tree: Uri? = null
 
     fun name(tweetId: String, author: String?, index: Int): String =
         listOf(author ?: "x", tweetId, "${index + 1}").joinToString("_").replace(Regex("[^A-Za-z0-9_-]"), "_") + ".mp4"
 
-    suspend fun save(name: String, folder: String, video: Video, onProgress: (Float) -> Unit): Uri =
-        store(name, "video/mp4", folder) { fetch(video.url, it, onProgress) }
+    suspend fun save(name: String, place: Place, video: Video, onProgress: (Float) -> Unit): Uri =
+        store(name, "video/mp4", place) { fetch(video.url, it, onProgress) }
 
-    suspend fun savePhoto(name: String, folder: String, url: String): Uri {
+    suspend fun savePhoto(name: String, place: Place, url: String): Uri {
         val type = photoType(url)
-        return store(name.removeSuffix(".mp4") + ".$type", if (type == "jpg") "image/jpeg" else "image/$type", folder) { fetch(url, it) {} }
+        return store(name.removeSuffix(".mp4") + ".$type", if (type == "jpg") "image/jpeg" else "image/$type", place) { fetch(url, it) {} }
     }
 
     fun photoType(url: String) = url.substringAfter("format=", "jpg").substringBefore('&')
@@ -40,8 +50,8 @@ class Downloads(context: Context) {
     /** Into a file of the app, to be looked at before it is saved. */
     suspend fun fetch(url: String, to: File, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) { FileOutputStream(to).use { fetch(url, it, onProgress) } }
 
-    suspend fun save(ready: Ready): Uri =
-        store(ready.name, mime(ready.name) ?: "application/octet-stream", ready.folder) { out -> ready.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
+    suspend fun save(ready: Ready, hidden: Boolean): Uri =
+        store(ready.name, mime(ready.name) ?: "application/octet-stream", Place(ready.folder, hidden)) { out -> ready.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
 
     /** Whether [uri] was saved from the same bytes. */
     suspend fun same(uri: Uri, file: File): Boolean = withContext(Dispatchers.IO) {
@@ -53,7 +63,12 @@ class Downloads(context: Context) {
 
     fun exists(uri: Uri): Boolean = runCatching { resolver.openFileDescriptor(uri, "r")?.use { true } }.getOrNull() ?: false
 
-    fun delete(uri: Uri) { runCatching { resolver.delete(uri, null, null) } }
+    fun delete(uri: Uri) { runCatching { if (DocumentsContract.isDocumentUri(context, uri)) DocumentsContract.deleteDocument(resolver, uri) else resolver.delete(uri, null, null) } }
+
+    /** The file behind the address of a private one. */
+    fun hidden(at: String): File? = if (at.startsWith("content://com.h4ru.magpie.files/")) File(private, Uri.parse(at).lastPathSegment.orEmpty()) else null
+
+    suspend fun hash(uri: Uri): String? = withContext(Dispatchers.IO) { runCatching { resolver.openInputStream(uri)?.use(Updates::sha256) }.getOrNull() }
 
     private val saving = mutableSetOf<String>()
 
@@ -61,15 +76,18 @@ class Downloads(context: Context) {
      * Android gives two unfinished files of one name that start in the same second the same place, so
      * the second would overwrite the first. Names in use here are therefore numbered.
      */
-    private suspend fun store(name: String, mime: String, folder: String, write: suspend (FileOutputStream) -> Unit): Uri {
+    private suspend fun store(name: String, mime: String, place: Place, write: suspend (FileOutputStream) -> Unit): Uri {
         val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
         val free = synchronized(saving) {
             generateSequence(1) { it + 1 }.map { if (it == 1) name else "${name.substring(0, dot)}_$it${name.substring(dot)}" }.first(saving::add)
         }
-        try { return write(free, mime, folder, write) } finally { synchronized(saving) { saving -= free } }
+        try { return write(free, mime, place, write) } finally { synchronized(saving) { saving -= free } }
     }
 
-    private suspend fun write(name: String, mime: String, sub: String, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
+    private suspend fun write(name: String, mime: String, place: Place, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
+        if (place.hidden) return@withContext inPrivate(name, write)
+        tree?.let { return@withContext inTree(it, name, mime, place.folder, write) }
+        val sub = place.folder
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
         val (folder, collection) = when (mime.substringBefore('/')) {
             "audio" -> Environment.DIRECTORY_MUSIC to MediaStore.Audio.Media.getContentUri(volume)
@@ -93,6 +111,59 @@ class Downloads(context: Context) {
         } finally {
             if (!saved) resolver.delete(uri, null, null)
         }
+    }
+
+    /** In the app's own storage, which no gallery and no other app sees. It goes when the app is uninstalled. */
+    private suspend fun inPrivate(name: String, write: suspend (FileOutputStream) -> Unit): Uri {
+        private.mkdirs()
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        val to = synchronized(saving) {
+            generateSequence(1) { it + 1 }.map { File(private, if (it == 1) name else "${name.substring(0, dot)} ($it)${name.substring(dot)}") }.first(File::createNewFile)
+        }
+        var saved = false
+        try { FileOutputStream(to).use { write(it) }; saved = true } finally { if (!saved) to.delete() }
+        return FileProvider.getUriForFile(context, "com.h4ru.magpie.files", to)
+    }
+
+    private suspend fun inTree(tree: Uri, name: String, mime: String, sub: String, write: suspend (FileOutputStream) -> Unit): Uri {
+        val uri = try {
+            var dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            synchronized(saving) {
+                for (part in sub.split('/').filter { it.isNotEmpty() }) {
+                    dir = children(tree, dir).firstOrNull { it.second == part && it.third }?.first
+                        ?: DocumentsContract.createDocument(resolver, dir, DocumentsContract.Document.MIME_TYPE_DIR, part) ?: throw IOException(part)
+                }
+            }
+            DocumentsContract.createDocument(resolver, dir, mime, name) ?: throw IOException(name)
+        } catch (e: Exception) { throw SaveException("고른 저장 폴더에 쓸 수 없습니다. 설정에서 폴더를 다시 골라 주세요") }
+        var saved = false
+        try {
+            resolver.openFileDescriptor(uri, "rw")!!.use { fd -> FileOutputStream(fd.fileDescriptor).use { write(it) } }
+            saved = true
+            return uri
+        } finally { if (!saved) delete(uri) }
+    }
+
+    /** Address, name and whether it is a folder. */
+    private fun children(tree: Uri, dir: Uri): List<Triple<Uri, String, Boolean>> {
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+        return resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir)), columns, null, null, null)?.use { c ->
+            generateSequence { if (c.moveToNext()) Triple(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), c.getString(1).orEmpty(), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) else null }.toList()
+        }.orEmpty()
+    }
+
+    /** Everything this app saved: Android shows an app only its own files. */
+    suspend fun all(): List<Uri> = withContext(Dispatchers.IO) {
+        val out = private.listFiles().orEmpty().map { FileProvider.getUriForFile(context, "com.h4ru.magpie.files", it) }.toMutableList()
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        for (collection in listOf(MediaStore.Video.Media.getContentUri(volume), MediaStore.Images.Media.getContentUri(volume), MediaStore.Audio.Media.getContentUri(volume))) {
+            resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("%/Magpie/%"), null)?.use { c -> while (c.moveToNext()) out += ContentUris.withAppendedId(collection, c.getLong(0)) }
+        }
+        tree?.let { t ->
+            fun walk(dir: Uri, depth: Int) { for ((uri, name, folder) in children(t, dir)) if (!folder) { if (mime(name) != null) out += uri } else if (depth < 3) walk(uri, depth + 1) }
+            runCatching { walk(DocumentsContract.buildDocumentUriUsingTree(t, DocumentsContract.getTreeDocumentId(t)), 0) }
+        }
+        out
     }
 
     private suspend fun fetch(url: String, out: FileOutputStream, onProgress: (Float) -> Unit) {

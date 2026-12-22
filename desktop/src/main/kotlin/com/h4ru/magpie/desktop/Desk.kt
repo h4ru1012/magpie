@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import com.h4ru.magpie.Links
+import com.h4ru.magpie.Updates
 import com.h4ru.magpie.kindOf
 import com.h4ru.magpie.ui.Action
 import com.h4ru.magpie.ui.Got
@@ -20,6 +21,8 @@ import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.io.File
+import javax.swing.JFileChooser
+import javax.swing.JOptionPane
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -29,6 +32,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Windows and Linux. */
 object Desk : Host {
@@ -66,7 +70,16 @@ object Desk : Host {
 
     override fun look(at: String) = File(at).let { Kept(at, it.name, kindOf(it.name), it.length()) }
     override fun exists(file: Kept) = File(file.at).isFile
-    override fun delete(file: Kept) = File(file.at).delete()
+    override val trash by lazy { runCatching { Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH) }.getOrDefault(false) }
+    override fun delete(file: Kept) = File(file.at).let { f -> if (trash) runCatching { Desktop.getDesktop().moveToTrash(f) }.getOrDefault(false) && !f.exists() else f.delete() }
+
+    override suspend fun saved(): List<Kept> = withContext(Dispatchers.IO) {
+        Settings.saveDir.walkTopDown().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") && it.extension.lowercase() in ENDS }.map { look(it.path) }.toList()
+    }
+
+    override suspend fun hash(file: Kept): String? = withContext(Dispatchers.IO) { runCatching { Updates.sha256(File(file.at)) }.getOrNull() }
+    override suspend fun askGallery(url: String, options: List<String>) = Engine.askGallery(url, options)
+    private val ENDS = setOf("mp4", "mkv", "webm", "mov", "m4a", "mp3", "opus", "ogg", "wav", "flac", "jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "bmp")
 
     override fun say(text: String) {
         note = text
@@ -82,6 +95,19 @@ object Desk : Host {
 
     override fun copy(text: String) { last = text; runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) } }
     override fun paste(): String? = runCatching { Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as String }.getOrNull()
+
+    override fun export(name: String, text: String) {
+        val chooser = JFileChooser().apply { dialogTitle = "백업 저장"; selectedFile = File(currentDirectory, name) }
+        if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val f = chooser.selectedFile
+        if (f.exists() && JOptionPane.showConfirmDialog(null, "${f.name} 파일이 이미 있습니다. 덮어쓸까요?", "백업 저장", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return
+        say(runCatching { f.writeText(text) }.fold({ "백업을 저장했습니다: ${f.name}" }, { "저장하지 못했습니다: ${it.message}" }))
+    }
+
+    override fun import(then: (String) -> Unit) {
+        val chooser = JFileChooser().apply { dialogTitle = "백업 불러오기" }
+        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) runCatching { chooser.selectedFile.readText() }.fold(then) { say("읽지 못했습니다: ${it.message}") }
+    }
 
     override suspend fun picture(file: Kept, size: Int): ImageBitmap? = Thumbs.of(File(file.at), size)
     override suspend fun picture(file: File, size: Int): ImageBitmap? = Thumbs.of(file, size)

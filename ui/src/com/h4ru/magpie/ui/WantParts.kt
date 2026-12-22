@@ -33,7 +33,6 @@ import com.h4ru.magpie.Folders
 import com.h4ru.magpie.Links
 import com.h4ru.magpie.Listing
 import com.h4ru.magpie.TweetParser
-import com.h4ru.magpie.Ytdlp
 import com.h4ru.magpie.Naming
 import com.h4ru.magpie.Want
 import kotlinx.coroutines.CancellationException
@@ -75,13 +74,6 @@ fun WantSettings(prefs: Prefs) {
     SettingSwitch("알아서 다시 시도", "연결이 안 되면 1분, 5분, 20분 뒤에 다시 받습니다", prefs.retry) { prefs.retry = !prefs.retry }
 }
 
-/** What both settings pages say about the list. */
-@Composable
-fun ListSettings(lib: Library, shell: Shell) {
-    SettingRow("받은 통계") { shell.dialog = { StatsDialog(lib.items) { shell.dialog = null } } }
-    SettingRow("받은 목록 비우기", "즐겨찾기와 파일은 남습니다", enabled = lib.items.any { !it.running && !it.fav }) { lib.clear() }
-}
-
 private val IN_LIST = Regex("""[?&]list=([\w-]+)""")
 
 /** Asks how to download [links]. For one link it finds out what is there: the sizes, or the videos of a list. */
@@ -106,9 +98,7 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
         looking = true
         why = null
         try {
-            val said = lib.host.ask(u, Listing.options())
-            listing = Listing.read(said)
-            if (listing == null) why = Ytdlp.explain(said, u)
+            listing = lib.list(u, 300)
         } catch (e: CancellationException) { throw e } catch (e: Exception) { why = e.message } finally { looking = false }
     }
     val entries = listing?.entries.orEmpty()

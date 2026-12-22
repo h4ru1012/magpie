@@ -25,6 +25,8 @@ dependencies {
     implementation("org.tukaani:xz:1.10")
 }
 
+tasks.processResources { from(rootProject.file("extension")) { into("extension") } }
+
 compose.desktop {
     application {
         mainClass = "com.h4ru.magpie.desktop.MainKt"
@@ -36,7 +38,7 @@ compose.desktop {
             description = "Video downloader for X, YouTube and more"
             vendor = "h4ru"
             // https (jdk.crypto.ec), Korean console output (jdk.charsets), Compose (jdk.unsupported).
-            modules("java.net.http", "java.naming", "jdk.crypto.ec", "jdk.charsets", "jdk.unsupported")
+            modules("java.net.http", "java.naming", "jdk.crypto.ec", "jdk.charsets", "jdk.unsupported", "jdk.httpserver")
             windows {
                 iconFile.set(project.file("icons/magpie.ico"))
             }

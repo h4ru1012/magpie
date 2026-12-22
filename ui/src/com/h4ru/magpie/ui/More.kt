@@ -1,0 +1,265 @@
+package com.h4ru.magpie.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.h4ru.magpie.DownloadException
+import com.h4ru.magpie.Gallery
+import com.h4ru.magpie.Kind
+import com.h4ru.magpie.Links
+import com.h4ru.magpie.Listing
+import com.h4ru.magpie.Want
+import com.h4ru.magpie.Ytdlp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** What is behind [url]. Throws with the reason when nothing can be told. */
+suspend fun Library.list(url: String, most: Int): Listing {
+    if (Links.galleryOnly(url)) return gallery(url, most)
+    val said = host.ask(url, Listing.options(most))
+    Listing.read(said)?.let { return it }
+    if (Links.isList(url)) return gallery(url, most)
+    throw DownloadException(Ytdlp.explain(said, url))
+}
+
+private suspend fun Library.gallery(url: String, most: Int): Listing {
+    val said = host.askGallery(Gallery.whole(url), Gallery.listing(most))
+    return Listing.gallery(said).takeIf { it.entries.isNotEmpty() } ?: throw DownloadException(Gallery.explain(said, Links.host(url)?.let(Links::domain)) ?: "이 주소에서 받을 글을 찾지 못했습니다")
+}
+
+/** An account or playlist whose new posts are downloaded by themselves. */
+class Sub(val url: String, var want: Want) {
+    var title by mutableStateOf(url)
+    /** Empty until the first look, after which only what is new counts. */
+    var seen: List<String> = emptyList()
+    var looked by mutableStateOf(0L)
+    var error by mutableStateOf<String?>(null)
+}
+
+class Subs(private val lib: Library) {
+    val all = mutableStateListOf<Sub>()
+    var looking by mutableStateOf(false)
+        private set
+    private val one = Mutex()
+
+    init { read(lib.host.get(KEY)) }
+
+    fun json() = JSONArray(all.toList().map { s -> JSONObject().put("url", s.url).put("title", s.title).put("want", s.want.json()).put("seen", JSONArray(s.seen)).put("looked", s.looked).put("error", s.error) })
+
+    fun read(text: String?) {
+        val a = text?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return
+        for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
+            val url = o.optString("url")
+            if (url.isEmpty() || all.any { it.url == url }) return@let
+            all += Sub(url, o.optJSONObject("want")?.let(Want::of) ?: Want()).apply {
+                title = o.optString("title", url)
+                seen = o.optJSONArray("seen")?.let { s -> (0 until s.length()).map(s::optString) }.orEmpty()
+                looked = o.optLong("looked")
+                error = o.optString("error").ifEmpty { null }
+            }
+        }
+    }
+
+    fun save() = lib.host.put(KEY, json().toString())
+
+    fun add(url: String) {
+        if (all.any { it.url == url }) return
+        val s = Sub(url, lib.prefs.want.copy(from = null, to = null, pick = false, live = false))
+        all.add(0, s)
+        save()
+        lib.host.scope.launch { look(listOf(s)) }
+    }
+
+    fun remove(s: Sub) { all.remove(s); save() }
+
+    /** Looks at those whose time has come and downloads what is new. */
+    suspend fun look(which: List<Sub> = all.filter { System.currentTimeMillis() - it.looked > HOURS * 3_600_000L - 600_000 }) = one.withLock {
+        looking = true
+        try {
+            for (s in which) {
+                try {
+                    val found = lib.list(s.url, 30)
+                    if (found.title.isNotBlank()) s.title = found.title
+                    val keys = found.entries.map { Links.key(it.url) }
+                    // The first look only learns what is old.
+                    val new = if (s.seen.isEmpty()) emptyList() else found.entries.filter { Links.key(it.url) !in s.seen }
+                    s.seen = (keys + s.seen).distinct().take(500).ifEmpty { listOf("-") }
+                    s.error = null
+                    lib.add(new.map { it.url }.filterNot { lib.has(it, s.want) }, s.want)
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { s.error = e.message ?: "$e" }
+                s.looked = System.currentTimeMillis()
+                save()
+            }
+        } finally { looking = false }
+    }
+
+    companion object {
+        const val HOURS = 6
+        private const val KEY = "subs"
+    }
+}
+
+@Composable
+fun SubsDialog(lib: Library, onClose: () -> Unit) {
+    val p = LocalPalette.current
+    var url by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
+    fun add() { Links.first(url).let { l -> if (l == null) wrong = true else { lib.subs.add(l); url = ""; wrong = false } } }
+    AlertDialog(
+        onClose, containerColor = p.back,
+        title = { Text("구독", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                Text("계정이나 재생목록을 넣으면 ${Subs.HOURS}시간마다 살펴보고 새로 올라온 것을 받습니다. 지금 있는 것은 받지 않습니다.", color = p.muted, fontSize = 13.sp)
+                Row(Modifier.padding(vertical = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                    Field(url, { url = it }, "계정·재생목록 주소", Modifier.weight(1f), 44, ImeAction.Done, ::add)
+                    TextButton(::add, enabled = url.isNotBlank()) { Text("추가") }
+                }
+                if (wrong) Text("링크를 찾지 못했습니다", color = p.bad, fontSize = 12.sp)
+                lib.subs.all.forEach { s ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s.error ?: if (s.looked == 0L) "처음 살펴보는 중" else ago(s.looked) + " 살펴봄", color = if (s.error != null) p.bad else p.muted, fontSize = 12.sp, maxLines = 3)
+                        }
+                        TextButton({ lib.subs.remove(s) }) { Text("빼기", color = p.bad) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClose) { Text("닫기", fontWeight = FontWeight.Bold) } },
+        dismissButton = { if (lib.subs.all.isNotEmpty()) TextButton({ lib.host.scope.launch { lib.subs.look(lib.subs.all.toList()) } }, enabled = !lib.subs.looking) { Text(if (lib.subs.looking) "살펴보는 중" else "지금 살펴보기") } },
+    )
+}
+
+private fun ago(time: Long) = ((System.currentTimeMillis() - time) / 60_000).let { if (it < 1) "방금" else if (it < 60) "${it}분 전" else if (it < 48 * 60) "${it / 60}시간 전" else "${it / 1440}일 전" }
+
+/** What the account saved on X itself. X may lock accounts that ask for much, so the user is told. */
+@Composable
+fun SavedOnXDialog(lib: Library, onClose: () -> Unit) {
+    val p = LocalPalette.current
+    var name by remember { mutableStateOf("") }
+    val handle = name.trim().removePrefix("@")
+    fun go(url: String) { lib.asking = listOf(url); onClose() }
+    AlertDialog(
+        onClose, containerColor = p.back,
+        title = { Text("X 북마크·좋아요 받기", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("로그인한 계정으로 X에 목록을 요청합니다. 한꺼번에 많이 받으면 X가 계정을 잠시 잠글 수 있으니, 조금씩 나눠 받는 것이 안전합니다.", fontSize = 14.sp)
+                Pill("북마크 고르기", true) { go("https://x.com/i/bookmarks") }
+                Text("좋아요는 내 아이디가 필요합니다", Modifier.padding(top = 6.dp), color = p.muted, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Field(name, { name = it }, "@아이디", Modifier.weight(1f), 44, ImeAction.Done)
+                    TextButton({ go("https://x.com/$handle/likes") }, enabled = Regex("\\w{1,15}").matches(handle)) { Text("좋아요 고르기") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClose) { Text("닫기") } },
+    )
+}
+
+/** Files with the same content, more than one of each. */
+@Composable
+fun CopiesDialog(lib: Library, onClose: () -> Unit) {
+    val p = LocalPalette.current
+    var groups by remember { mutableStateOf<List<List<Kept>>?>(null) }
+    LaunchedEffect(Unit) {
+        val listed = lib.items.flatMap { it.files }.map { it.at }.toSet()
+        groups = lib.host.saved().filter { it.bytes > 0 }.groupBy { it.bytes }.values.filter { it.size > 1 }
+            .flatMap { same -> same.groupBy { lib.host.hash(it) }.filterKeys { it != null }.values.filter { it.size > 1 } }
+            // The first one stays: rather one that the list knows, with the shortest name.
+            .map { g -> g.sortedWith(compareBy({ it.at !in listed }, { it.name.length }, { it.name })) }
+    }
+    val extra = groups?.flatMap { it.drop(1) }.orEmpty()
+    fun clean() {
+        var left = 0
+        for (g in groups.orEmpty()) for (copy in g.drop(1)) {
+            if (!lib.host.delete(copy)) { left++; continue }
+            lib.items.filter { i -> i.files.any { it.at == copy.at } }.forEach { i -> i.files = i.files.map { if (it.at == copy.at) g[0] else it }.distinctBy { it.at } }
+        }
+        lib.save()
+        lib.host.say(if (left == 0) "같은 파일 ${extra.size}개를 정리했습니다" else "${left}개는 지우지 못했습니다")
+        onClose()
+    }
+    AlertDialog(
+        onClose, containerColor = p.back,
+        title = { Text("같은 파일 정리", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                when {
+                    groups == null -> Text("저장한 파일을 비교하는 중", color = p.muted, fontSize = 14.sp)
+                    extra.isEmpty() -> Text("내용이 같은 파일이 없습니다", fontSize = 14.sp)
+                    else -> {
+                        Text("내용이 똑같은 파일을 하나씩만 남기고 ${extra.size}개(${sizeText(extra.sumOf { it.bytes })})를 ${if (lib.host.trash) "휴지통으로 보냅니다" else "지웁니다. 되돌릴 수 없습니다"}.", fontSize = 14.sp)
+                        groups.orEmpty().forEach { g ->
+                            Text("남김: ${g[0].name}", Modifier.padding(top = 10.dp), fontSize = 13.sp)
+                            g.drop(1).forEach { Text("지움: ${it.name}", color = p.bad, fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { if (extra.isNotEmpty()) TextButton(::clean) { Text("${extra.size}개 지우기", color = p.bad, fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton(onClose) { Text(if (extra.isEmpty()) "닫기" else "취소") } },
+    )
+}
+
+/** Settings, list and subscriptions, without logins and files. */
+fun Library.backup(): String = JSONObject().put("magpie", 1).put("prefs", prefs.backup()).put("items", items()).put("subs", subs.json()).toString(1)
+
+/** Adds what [text] has. Null when it is not a backup. */
+fun Library.restoreBackup(text: String): Int? {
+    val o = runCatching { JSONObject(text) }.getOrNull()?.takeIf { it.has("magpie") } ?: return null
+    o.optJSONObject("prefs")?.let(prefs::restore)
+    subs.read(o.optJSONArray("subs")?.toString())
+    subs.save()
+    val known = items.map { it.key to it.sound }.toSet()
+    val new = read(o.optJSONArray("items") ?: JSONArray()).filter { (it.key to it.sound) !in known }
+    // Another device's files are not here.
+    new.forEach { i -> i.files = i.files.filter { f -> runCatching { host.exists(f) }.getOrDefault(false) } }
+    items.addAll(new)
+    save()
+    return new.size
+}
+
+/** What both settings pages say about the list. */
+@Composable
+fun ListSettings(lib: Library, shell: Shell) {
+    fun show(d: @Composable (() -> Unit) -> Unit) { shell.dialog = { d { shell.dialog = null } } }
+    SettingRow("구독", if (lib.subs.all.isEmpty()) "새로 올라오면 저절로 받기" else "${lib.subs.all.size}개") { show { SubsDialog(lib, it) } }
+    SettingRow("받은 통계") { show { StatsDialog(lib.items, it) } }
+    SettingRow("같은 파일 정리") { show { CopiesDialog(lib, it) } }
+    SettingRow("백업 만들기", "설정·목록·구독 (로그인과 파일은 빼고)") { lib.host.export("magpie-backup.json", lib.backup()) }
+    SettingRow("백업 불러오기") {
+        lib.host.import { text -> lib.host.say(lib.restoreBackup(text)?.let { "백업을 불러왔습니다. 목록에 ${it}개를 더했습니다" } ?: "까치 백업 파일이 아닙니다") }
+    }
+    SettingRow("받은 목록 비우기", "즐겨찾기와 파일은 남습니다", enabled = lib.items.any { !it.running && !it.fav }) { lib.clear() }
+}
