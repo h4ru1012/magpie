@@ -99,16 +99,27 @@ class GalleryRunner(private val app: Context) {
         }
     }
 
+    /** Beside the old one first: a full disk must not leave half a package. */
     private fun unpack(wheel: File) {
-        val top = mutableSetOf<String>()
+        val fresh = File(app.noBackupFilesDir, "gallery-dl.new")
+        try {
+            fresh.deleteRecursively()
+            extract(wheel, fresh)
+            for (f in fresh.listFiles().orEmpty()) {
+                val to = File(packages, f.name)
+                to.deleteRecursively() // files of an older version must not stay behind
+                // Not an IOException, after which the old packages would count as whole: the next run tries again.
+                if (!f.renameTo(to)) throw ExtractException("사진 받기 도구를 준비하지 못했습니다. 다시 시도해 주세요")
+            }
+        } finally { fresh.deleteRecursively() }
+    }
+
+    private fun extract(wheel: File, into: File) {
         ZipInputStream(wheel.inputStream().buffered()).use { zip ->
             while (true) {
                 val e = zip.nextEntry ?: break
-                val out = File(packages, e.name)
-                if (!out.canonicalPath.startsWith(packages.canonicalPath + "/")) throw IOException("이상한 압축 파일")
-                // Files of an older version must not stay behind.
-                val first = e.name.substringBefore('/')
-                if (top.add(first)) File(packages, first).deleteRecursively()
+                val out = File(into, e.name)
+                if (!out.canonicalPath.startsWith(into.canonicalPath + "/")) throw IOException("이상한 압축 파일")
                 if (e.isDirectory) { out.mkdirs(); continue }
                 out.parentFile!!.mkdirs()
                 out.outputStream().use { zip.copyTo(it) }

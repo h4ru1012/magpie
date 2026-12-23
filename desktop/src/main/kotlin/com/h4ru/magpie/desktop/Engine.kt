@@ -38,8 +38,9 @@ class Saved(val files: List<File>, val partial: Boolean)
 /** Runs the yt-dlp program for one link and moves what it made into the save folder. */
 object Engine {
     /** [had]: files of an earlier try, which are not saved a second time. */
-    suspend fun download(url: String, listener: Listener, want: Want, had: List<File> = emptyList()): Saved {
+    suspend fun download(link: String, listener: Listener, want: Want, had: List<File> = emptyList()): Saved {
         Tools.ensure { text, p -> if (text.isNotEmpty()) { listener.state(text); listener.progress(p) } }
+        val url = TweetParser.onX(link)
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (Login.forUrl(url) == Login.X && (Login.X.loggedIn || Settings.firefox)) {
             try { return attempt(url, listener, want, had, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
@@ -47,6 +48,10 @@ object Engine {
         }
         return attempt(url, listener, want, had, useLogin = true)
     }
+
+    /** The login for yt-dlp or gallery-dl, which take it the same way: the one kept here, else Firefox's if that is wanted and [allowed]. */
+    private fun account(cookies: File?, allowed: Boolean): List<String> =
+        if (cookies != null) listOf("--cookies", cookies.path) else if (allowed && Settings.firefox) listOf("--cookies-from-browser", "firefox") else emptyList()
 
     /** Asks yt-dlp about [url] without downloading. Logins are not used for X. */
     suspend fun ask(url: String, options: List<String>): String {
@@ -58,7 +63,7 @@ object Engine {
             return run(buildList {
                 add(Tools.ytdlp.path); addAll(options); add("--encoding"); add("utf-8")
                 if (Tools.quickjs.isFile) { add("--js-runtimes"); add("quickjs:${Tools.quickjs.path}") }
-                if (cookies != null) { add("--cookies"); add(cookies.path) }
+                addAll(account(cookies, Login.forUrl(url) != Login.X))
                 add("--"); add(url)
             }) { true }.second
         } finally { jar.delete() }
@@ -70,8 +75,9 @@ object Engine {
         try {
             val login = Login.forUrl(url)
             val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { it.isFile }?.let { Paths.privately(jar, it.readBytes()) }
-            if (cookies == null && login == Login.X) throw DownloadException("X 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요")
-            return run(listOf(Tools.gallerydl.path) + options + (cookies?.let { listOf("--cookies", it.path) } ?: emptyList()) + url, keep = 200_000) { true }.second
+            if (cookies == null && login == Login.X && !Settings.firefox) throw DownloadException("X 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요")
+            if (login == Login.X) kotlinx.coroutines.delay(Pace.wait(System.currentTimeMillis()))
+            return run(listOf(Tools.gallerydl.path) + options + account(cookies, true) + url, keep = 200_000) { true }.second
         } finally { jar.delete() }
     }
 
@@ -96,8 +102,7 @@ object Engine {
                 if (!sound && Photos.inPages(url)) add("--dump-pages")
                 Tools.ffmpeg?.let { add("--ffmpeg-location"); add(it.path) }
                 if (Tools.quickjs.isFile) { add("--js-runtimes"); add("quickjs:${Tools.quickjs.path}") }
-                if (cookies != null) { add("--cookies"); add(cookies.path) }
-                else if (useLogin && Settings.firefox) { add("--cookies-from-browser"); add("firefox") }
+                addAll(account(cookies, useLogin))
                 add("--encoding"); add("utf-8")
                 add("--")
                 add(url)
@@ -106,6 +111,7 @@ object Engine {
             val infos = java.util.concurrent.ConcurrentHashMap<String, Info>()
             val (code, output) = run(cmd, { p -> if (live) listener.recording { kill(p) } }) { line ->
                 if (pages.take(line)) return@run false
+                if (Ytdlp.more(line)) listener.cut(Ytdlp.MOST)
                 if (live) Ytdlp.recorded(line)?.let { listener.state("녹화 중 $it"); return@run false }
                 when (val l = Ytdlp.read(line)) {
                     is Ytdlp.Line.Title -> listener.title(l.text)
@@ -159,7 +165,7 @@ object Engine {
             val linked = Photos.linked(pages.all, url)
             if (!sound && photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
                 val why = try {
-                    val r = gallery(linked ?: url, ok, want.rate, cookies, work, listener, login?.label.takeIf { linked == null })
+                    val r = gallery(linked ?: url, ok, want.rate, account(cookies, useLogin), work, listener, login?.label.takeIf { linked == null })
                     partial = r.partial
                     r.why
                 } catch (e: IOException) {
@@ -189,15 +195,16 @@ object Engine {
     private class Photographed(val partial: Boolean, val why: String?)
 
     /** Runs gallery-dl into [work]. */
-    private suspend fun gallery(url: String, photosOnly: Boolean, rate: Int, cookies: File?, work: File, listener: Listener, site: String?): Photographed {
+    private suspend fun gallery(url: String, photosOnly: Boolean, rate: Int, account: List<String>, work: File, listener: Listener, site: String?): Photographed {
         if (!Tools.ensureGallery { text, p -> listener.state(text); listener.progress(p) }) return Photographed(!photosOnly, null)
         listener.state("사진 찾는 중")
         listener.progress(null)
         var count = 0
-        val (code, output) = run(listOf(Tools.gallerydl.path) + Gallery.options(work.path, photosOnly, cookies?.path, rate) + url) { line ->
+        val (code, output) = run(listOf(Tools.gallerydl.path) + Gallery.options(work.path, photosOnly, null, rate) + account + url) { line ->
             if (line.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
             true
         }
+        if (count >= Gallery.MOST) listener.cut(Gallery.MOST)
         if (code != 0) System.err.println("gallery-dl exit $code:\n$output")
         return Photographed(Gallery.partial(code, photosOnly, count), Gallery.explain(output, site))
     }

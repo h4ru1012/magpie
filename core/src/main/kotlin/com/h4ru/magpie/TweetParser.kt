@@ -36,6 +36,13 @@ object TweetParser {
         return LINK.matchAt(link, 0)?.groupValues?.get(1)
     }
 
+    /** [url] on X itself when it leads to a tweet through one of those other addresses: X's login works only there. */
+    fun onX(url: String): String {
+        val host = Links.host(url)?.removePrefix("www.") ?: return url
+        if (tweetId(url) == null || listOf("x.com", "twitter.com").any { host == it || host.endsWith(".$it") }) return url
+        return "https://x.com" + url.substringAfter("://").dropWhile { it != '/' }
+    }
+
     /** The day of a tweet: its number holds the time. */
     fun date(tweetId: String): String = tweetId.toLongOrNull()?.takeIf { it > 1L shl 40 }?.let {
         java.time.Instant.ofEpochMilli((it shr 22) + 1288834974657L).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE).take(8)

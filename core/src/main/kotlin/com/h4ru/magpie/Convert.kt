@@ -26,6 +26,9 @@ object Convert {
     /** Megabytes, and what they are for. */
     val TARGETS = listOf(10 to "10MB (디스코드 무료)", 25 to "25MB (이메일)", 50 to "50MB", 100 to "100MB", 300 to "300MB (카카오톡)")
 
+    /** The encoder takes no odd width or height. */
+    private const val EVEN = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+
     fun gif(input: String, output: String, from: Int, to: Int, width: Int): List<String> = listOf(
         "-ss", "$from", "-t", "${to - from}", "-i", input,
         "-vf", "fps=12,scale='min($width,iw)':-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4", output,
@@ -34,7 +37,7 @@ object Convert {
     fun trim(input: String, output: String, from: Int, to: Int?, video: Boolean): List<String> =
         listOf("-ss", "$from") + (to?.let { listOf("-t", "${it - from}") } ?: emptyList()) + listOf("-i", input) +
             // Sound can be cut anywhere, pictures only where a whole one stands: those are made anew.
-            (if (video) listOf("-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart") else listOf("-map", "0:a:0", "-c", "copy")) + output
+            (if (video) listOf("-map", "0:v:0", "-map", "0:a?", "-vf", EVEN, "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart") else listOf("-map", "0:a:0", "-c", "copy")) + output
 
     fun frame(input: String, output: String, at: Double): List<String> = listOf("-ss", "$at", "-i", input, "-frames:v", "1", "-q:v", "2", output)
 
@@ -47,7 +50,7 @@ object Convert {
         if (video < 60) return null
         val lines = if (video < 250) 240 else if (video < 500) 360 else if (video < 1000) 480 else if (video < 2500) 720 else 1080
         val side = minOf(facts.width, facts.height)
-        val scale = if (side <= lines) "scale=trunc(iw/2)*2:trunc(ih/2)*2" else if (facts.width >= facts.height) "scale=-2:$lines" else "scale=$lines:-2"
+        val scale = if (side <= lines) EVEN else if (facts.width >= facts.height) "scale=-2:$lines" else "scale=$lines:-2"
         return listOf("-i", input, "-map", "0:v:0", "-map", "0:a?", "-vf", "$scale,fps='min(30,source_fps)'", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
             "-b:v", "${video}k", "-maxrate", "${video * 5 / 4}k", "-bufsize", "${video * 2}k") +
             (if (facts.sound) listOf("-c:a", "aac", "-b:a", "${sound}k", "-ac", "2") else emptyList()) + listOf("-movflags", "+faststart", output)

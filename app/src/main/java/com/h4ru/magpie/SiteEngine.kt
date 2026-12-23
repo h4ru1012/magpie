@@ -34,8 +34,9 @@ class SiteEngine(context: Context) {
     private var ready = false
 
     /** Downloads into a private folder, hands the files to [store], in two parts when one of them is a broadcast, then removes the folder. True when something of the post did not come. */
-    suspend fun download(url: String, want: Want, listener: Listener, store: suspend (List<Ready>) -> Unit): Boolean {
+    suspend fun download(link: String, want: Want, listener: Listener, store: suspend (List<Ready>) -> Unit): Boolean {
         prepare(listener)
+        val url = TweetParser.onX(link)
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (TweetParser.tweetId(url) != null && Session.loggedIn()) {
             try { return attempt(url, want, false, listener, store) } catch (e: SaveException) { throw e } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
@@ -74,6 +75,7 @@ class SiteEngine(context: Context) {
                     YoutubeDL.getInstance().execute(request, id, live) { percent, _, line ->
                         if (pages.take(line)) return@execute
                         if (Ytdlp.onAir(line)) skipped = true
+                        if (Ytdlp.more(line)) listener.cut(Ytdlp.MOST)
                         if (live && "ERROR" in line) last = line
                         if (live) Ytdlp.recorded(line)?.let { listener.state("녹화 중 $it"); return@execute }
                         when (val l = Ytdlp.read(line)) {
@@ -152,6 +154,7 @@ class SiteEngine(context: Context) {
                         if (it.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
                     }
                     partial = Gallery.partial(code, ok, count)
+                    if (count >= Gallery.MOST) listener.cut(Gallery.MOST)
                     said
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     if (!ok && finished(work).isEmpty()) throw e
@@ -211,6 +214,7 @@ class SiteEngine(context: Context) {
         try {
             val login = writeCookies(url, cookies)
             if (Links.galleryOnly(url) && "bsky.app" !in url && !Session.loggedIn()) throw ExtractException("X 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요")
+            if (login != null && Links.galleryOnly(url) && "bsky.app" !in url) delay(Pace.wait(System.currentTimeMillis()))
             return gallery.run(options + (login?.let { listOf("--cookies", it.path) } ?: emptyList()) + url) {}.second
         } finally { cookies.delete() }
     }

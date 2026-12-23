@@ -66,21 +66,23 @@ class Sub(val url: String, var want: Want) {
 }
 
 class Subs(private val lib: Library) {
-    val all = mutableStateListOf<Sub>()
+    private val list = mutableStateListOf<Sub>()
+    /** As they are now, see [Library.items]. */
+    val all: List<Sub> get() = list.toList()
     var looking by mutableStateOf(false)
         private set
     private val one = Mutex()
 
     init { read(lib.host.get(KEY)) }
 
-    fun json() = JSONArray(all.toList().map { s -> JSONObject().put("url", s.url).put("title", s.title).put("want", s.want.json()).put("seen", JSONArray(s.seen)).put("looked", s.looked).put("error", s.error) })
+    fun json() = JSONArray(all.map { s -> JSONObject().put("url", s.url).put("title", s.title).put("want", s.want.json()).put("seen", JSONArray(s.seen)).put("looked", s.looked).put("error", s.error) })
 
-    fun read(text: String?) {
+    @Synchronized fun read(text: String?) {
         val a = text?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return
         for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
             val url = o.optString("url")
             if (url.isEmpty() || all.any { it.url == url }) return@let
-            all += Sub(url, o.optJSONObject("want")?.let(Want::of) ?: Want()).apply {
+            list += Sub(url, o.optJSONObject("want")?.let(Want::of) ?: Want()).apply {
                 title = o.optString("title", url)
                 seen = o.optJSONArray("seen")?.let { s -> (0 until s.length()).map(s::optString) }.orEmpty()
                 looked = o.optLong("looked")
@@ -94,15 +96,17 @@ class Subs(private val lib: Library) {
     fun add(url: String) {
         if (all.any { it.url == url }) return
         val s = Sub(url, lib.prefs.want.copy(from = null, to = null, pick = false, live = false))
-        all.add(0, s)
+        list.add(0, s)
         save()
         lib.host.scope.launch { look(listOf(s)) }
     }
 
-    fun remove(s: Sub) { all.remove(s); save() }
+    fun remove(s: Sub) { list.remove(s); save() }
 
-    /** Looks at those whose time has come and downloads what is new. */
-    suspend fun look(which: List<Sub> = all.filter { System.currentTimeMillis() - it.looked > HOURS * 3_600_000L - 600_000 }) = one.withLock {
+    /** Looks at [only], or at those whose time has come, and downloads what is new. */
+    suspend fun look(only: List<Sub>? = null) = one.withLock {
+        // Chosen in here: whoever had to wait must not ask again what was just asked.
+        val which = only ?: all.filter { System.currentTimeMillis() - it.looked > HOURS * 3_600_000L - 600_000 }
         looking = true
         try {
             for (s in which) {
@@ -110,12 +114,13 @@ class Subs(private val lib: Library) {
                     val most = if (Links.growsAtEnd(s.url)) 5000 else 30
                     val found = lib.list(s.url, most)
                     if (found.entries.isEmpty() && s.seen.isEmpty() && !Links.isList(s.url)) throw DownloadException("계정이나 재생목록 주소가 아닙니다. 빼고 다시 넣어 주세요")
+                    if (found.entries.isNotEmpty() && found.entries.all { Links.isList(it.url) }) throw DownloadException("재생목록을 모아 둔 주소입니다. 재생목록 하나나 채널 주소를 넣어 주세요")
                     if (found.title.isNotBlank()) s.title = found.title
                     // What was on air the last time may be there now.
                     val waited = lib.items.filter { !it.running && Ytdlp.waiting(it.error.orEmpty()) }.map { it.key }.toSet()
                     val seen = s.seen.toSet() - waited
                     // The first look only learns what is old.
-                    val new = if (s.seen.isEmpty()) emptyList() else found.unseen(seen, most).filter { !it.waits }
+                    val new = if (s.seen.isEmpty()) emptyList() else found.unseen(seen, most).filter { !it.waits && !Links.isList(it.url) }
                     val keys = found.entries.filter { !it.waits }.map { Links.key(it.url) }
                     s.seen = (keys + seen).distinct().take(keys.size + 500).ifEmpty { listOf("-") }
                     s.error = null
@@ -162,7 +167,7 @@ fun SubsDialog(lib: Library, onClose: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClose) { Text("닫기", fontWeight = FontWeight.Bold) } },
-        dismissButton = { if (lib.subs.all.isNotEmpty()) TextButton({ lib.host.scope.launch { lib.subs.look(lib.subs.all.toList()) } }, enabled = !lib.subs.looking) { Text(if (lib.subs.looking) "살펴보는 중" else "지금 살펴보기") } },
+        dismissButton = { if (lib.subs.all.isNotEmpty()) TextButton({ lib.host.scope.launch { lib.subs.look(lib.subs.all) } }, enabled = !lib.subs.looking) { Text(if (lib.subs.looking) "살펴보는 중" else "지금 살펴보기") } },
     )
 }
 
@@ -250,10 +255,9 @@ fun Library.restoreBackup(text: String): Int? {
     subs.save()
     val known = items.map { it.key to it.sound }.toSet()
     val new = read(o.optJSONArray("items") ?: JSONArray()).filter { (it.key to it.sound) !in known }
-    // Another device's files are not here.
-    new.forEach { i -> i.files = i.files.filter { f -> runCatching { host.exists(f) }.getOrDefault(false) } }
-    items.addAll(new)
-    save()
+    // Another device's files are not here, and Android there gave the same addresses to other files.
+    new.forEach { i -> i.files = i.files.filter { f -> runCatching { host.exists(f) && host.look(f.at).let { it.name == f.name && it.bytes == f.bytes } }.getOrDefault(false) } }
+    addSaved(new)
     return new.size
 }
 

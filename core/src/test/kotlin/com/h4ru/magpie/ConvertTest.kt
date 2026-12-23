@@ -45,4 +45,9 @@ class ConvertTest {
         val one = Listing.read("""{"title":"v","duration":10,"formats":[{"height":1080,"vcodec":"avc1","acodec":"none","filesize":5000},{"height":1080,"vcodec":"vp9","acodec":"none","filesize":9000},{"height":360,"width":640,"vcodec":"avc1","acodec":"mp4a","tbr":8},{"vcodec":"none","acodec":"mp4a.40.2","filesize":700}]}""")!!
         assertEquals(5700L, one.size(null)); assertEquals(10000L, one.size(720)); assertEquals(700L, one.sound); assertEquals(5700L, one.size(1080))
     }
+
+    @Test fun trimmingMakesTheSizeEven() {
+        assertTrue("scale=trunc(iw/2)*2:trunc(ih/2)*2" in Convert.trim("a", "b", 5, 10, true))
+        assertTrue("-vf" !in Convert.trim("a", "b", 5, 10, false))
+    }
 }

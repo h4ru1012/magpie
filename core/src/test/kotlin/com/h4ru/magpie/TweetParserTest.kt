@@ -72,4 +72,10 @@ class TweetParserTest {
         assertEquals(ParseResult.NotHere, TweetParser.parse("""{"data":{}}""", "1"))
         assertEquals(ParseResult.NotHere, TweetParser.parse("nope", "1"))
     }
+
+    @Test fun otherAddressesOfXLeadToX() {
+        assertEquals("https://x.com/a/status/123?s=20", TweetParser.onX("https://fxtwitter.com/a/status/123?s=20"))
+        assertEquals("https://x.com/a/status/123/video/2", TweetParser.onX("https://www.vxtwitter.com/a/status/123/video/2"))
+        for (same in listOf("https://x.com/a/status/123", "https://mobile.twitter.com/a/status/123", "https://fxtwitter.com/a", "https://youtu.be/a")) assertEquals(same, TweetParser.onX(same))
+    }
 }

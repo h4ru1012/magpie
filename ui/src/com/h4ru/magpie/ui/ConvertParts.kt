@@ -74,7 +74,7 @@ fun Library.convert(item: Item, file: Kept, m: Making) {
         } finally {
             dir.deleteRecursively()
             item.making = null
-            if (items.none { it.running || it.making != null }) host.busy(false)
+            if (idle) host.busy(false)
         }
     }
 }

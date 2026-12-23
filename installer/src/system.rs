@@ -89,7 +89,7 @@ pub fn unregister() {
 /// 0.3.0 was an MSI with this upgrade code.
 pub const OLD_MSI: &str = "{7C0F3A52-5D0E-4B1E-9A57-3F6C1B8E2D41}";
 /// Everything the app itself writes into its data folder.
-pub const DATA: [&str; 11] = ["tools", "cookies", "work", "web", "updates", "settings.properties", "login.log", "history.json", "history.json.part", "instance.json", "extension"];
+pub const DATA: [&str; 12] = ["tools", "cookies", "work", "web", "updates", "settings.properties", "settings.properties.part", "login.log", "history.json", "history.json.part", "instance.json", "extension"];
 
 /// Product codes of the installed MSI versions.
 pub fn old_msi(upgrade: &str) -> Vec<String> {

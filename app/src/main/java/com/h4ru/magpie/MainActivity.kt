@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity() {
             MainScreen(phone.lib, shell, getString(R.string.app_name), "다른 앱에서 공유해도 됩니다", false, { settings = true }, {
                 Updater.found?.let { r ->
                     val text = Updater.state ?: ("새 버전 ${r.version}" + if (r.notes.isEmpty()) "" else ": ${r.notes}")
-                    UpdateBanner(text, "업데이트", !Updater.busy && phone.lib.items.none { it.running }) { Updater.install(this@MainActivity) }
+                    UpdateBanner(text, "업데이트", !Updater.busy && phone.lib.idle) { Updater.install(this@MainActivity) }
                 }
             })
         }

@@ -7,6 +7,9 @@ package com.h4ru.magpie
 object Ytdlp {
     const val MARK = "MAGPIE|"
 
+    /** So many of a list that was not known to be one. */
+    const val MOST = 20
+
     /** Starts the line with everything about one file: its number, then JSON. */
     const val INFO = "MAGPIEINFO|"
 
@@ -16,7 +19,7 @@ object Ytdlp {
      */
     fun options(want: Want, output: String, live: Boolean = false): List<String> = listOf(
         "--no-playlist",
-        "--playlist-end", "20",
+        "--playlist-end", "$MOST",
         "--no-mtime",
         "--restrict-filenames",
         // By default missing pieces are skipped and a video with holes counts as a success.
@@ -77,6 +80,11 @@ object Ytdlp {
         line.startsWith("[ExtractAudio]") -> Line.Extracting
         else -> PERCENT.find(line)?.groupValues?.let { (_, done, size, unit) -> done.toFloatOrNull()?.let { Line.Progress((it / 100f).coerceIn(0f, 1f), bytes(size, unit)) } }
     }
+
+    private val ITEMS = Regex("""] Playlist .*: Downloading (\d+) items(?: of (\d+))?""")
+
+    /** Whether [line] says that a list goes on, or may go on, after the first [MOST]. */
+    fun more(line: String): Boolean = ITEMS.find(line)?.destructured?.let { (n, all) -> n.toInt() >= MOST && (all.toIntOrNull() ?: Int.MAX_VALUE) > n.toInt() } ?: false
 
     /** The video itself came or would have: only its extras failed, so it is worth another try without them. */
     fun extrasFailed(output: String) = listOf("subtitle", "thumbnail").any { w -> output.lines().any { it.startsWith("ERROR:") && it.contains(w, true) } }

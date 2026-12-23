@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -181,7 +183,10 @@ class Downloads(private val context: Context) {
                             kotlin.coroutines.coroutineContext.ensureActive()
                             val n = input.read(buffer)
                             if (n < 0) break
-                            out.write(buffer, 0, n)
+                            // Not the network's fault: trying again would not help.
+                            try { out.write(buffer, 0, n) } catch (e: IOException) {
+                                throw SaveException(if ((e.cause as? ErrnoException)?.errno == OsConstants.ENOSPC) "남은 공간이 부족합니다" else "파일을 저장하지 못했습니다: ${e.message}")
+                            }
                             done += n
                             if (total > 0) onProgress(done.toFloat() / total)
                         }

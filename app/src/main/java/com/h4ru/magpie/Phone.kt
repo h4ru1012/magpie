@@ -169,8 +169,15 @@ class Phone private constructor(private val app: Context) : Host {
             val chosen = listener.choose(all)
             listener.state("저장하는 중")
             val folder = info.folder(want.folders)
-            val files = chosen.map { f -> look(downloads.save(Ready(f, name(all.indexOf(f)).substringBeforeLast('.') + "." + f.extension, folder), want.hidden).toString()) }
-            return Got(if (want.text) files + texts(info, name(0), folder, want.hidden) else files, false)
+            // All or none, as in [site].
+            val files = mutableListOf<Kept>()
+            var saved = false
+            try {
+                chosen.forEach { f -> files += look(downloads.save(Ready(f, name(all.indexOf(f)).substringBeforeLast('.') + "." + f.extension, folder), want.hidden).toString()) }
+                if (want.text) files += texts(info, name(0), folder, want.hidden)
+                saved = true
+            } finally { if (!saved) files.forEach { downloads.delete(Uri.parse(it.at)) } }
+            return Got(files, false)
         } finally { dir.deleteRecursively() }
     }
 
@@ -225,7 +232,7 @@ class Phone private constructor(private val app: Context) : Host {
 
     override fun finished(item: Item) {
         if (screen?.seen != true) Notices.done(this, app, item)
-        else if (item.error == null) say("${item.media.size}개를 저장했습니다" + if (item.partial) ". ${Library.PARTIAL}" else "") else say(item.error!!)
+        else if (item.error == null) say("${item.media.size}개를 저장했습니다" + if (item.partial) ". ${Library.PARTIAL}" else if (item.most > 0) ". ${Library.cutText(item.most)}" else "") else say(item.error!!)
     }
 
     override fun say(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
@@ -261,11 +268,14 @@ class Phone private constructor(private val app: Context) : Host {
         val uri = Uri.parse(file.at)
         downloads.hidden(file.at)?.let { return@withContext thumbnail(it, size)?.asImageBitmap() }
         runCatching {
-            if (size == 0) ImageDecoder.decodeBitmap(ImageDecoder.createSource(app.contentResolver, uri)) { d, info, _ ->
-                val longest = maxOf(info.size.width, info.size.height)
-                if (longest > 3000) d.setTargetSize(info.size.width * 3000 / longest, info.size.height * 3000 / longest)
-            } else app.contentResolver.loadThumbnail(uri, Size(size, size), null)
+            if (size == 0) whole(ImageDecoder.createSource(app.contentResolver, uri)) else app.contentResolver.loadThumbnail(uri, Size(size, size), null)
         }.recoverCatching { frame(uri, kindOf(file.name), size) }.getOrNull()?.asImageBitmap()
+    }
+
+    /** A picture to fill the screen. Android ends an app that draws one of more than 100 MB. */
+    private fun whole(source: ImageDecoder.Source): Bitmap = ImageDecoder.decodeBitmap(source) { d, info, _ ->
+        val longest = maxOf(info.size.width, info.size.height)
+        if (longest > 3000) d.setTargetSize((info.size.width * 3000 / longest).coerceAtLeast(1), (info.size.height * 3000 / longest).coerceAtLeast(1))
     }
 
     /** For files in a folder of the user's own, for which Android keeps no thumbnail. */
@@ -283,7 +293,7 @@ class Phone private constructor(private val app: Context) : Host {
 
     private fun thumbnail(file: File, size: Int): Bitmap? = runCatching {
         when (kindOf(file.name)) {
-            Kind.PHOTO -> if (size == 0) BitmapFactory.decodeFile(file.path) else ThumbnailUtils.createImageThumbnail(file, Size(size, size), null)
+            Kind.PHOTO -> if (size == 0) whole(ImageDecoder.createSource(file)) else ThumbnailUtils.createImageThumbnail(file, Size(size, size), null)
             Kind.VIDEO -> ThumbnailUtils.createVideoThumbnail(file, Size(size, size), null)
             Kind.SOUND -> ThumbnailUtils.createAudioThumbnail(file, Size(size, size), null)
             Kind.TEXT -> null
@@ -311,6 +321,7 @@ class Phone private constructor(private val app: Context) : Host {
     private fun move(item: Item, hide: Boolean) {
         if (item.making != null) return
         item.making = "옮기는 중"
+        busy(true)
         item.makingJob = scope.launch {
             try {
                 var left = 0
@@ -323,7 +334,10 @@ class Phone private constructor(private val app: Context) : Host {
                 }
                 lib.change(item) { want = want.copy(hidden = hide) }
                 say(if (left > 0) "옮겼지만 원래 파일 ${left}개를 지우지 못했습니다" else if (hide) "비공개로 옮겼습니다. 앱을 지우면 이 파일도 사라집니다" else "갤러리로 옮겼습니다")
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { say("옮기지 못했습니다: ${e.message}") } finally { item.making = null }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { say("옮기지 못했습니다: ${e.message}") } finally {
+                item.making = null
+                if (lib.idle) busy(false)
+            }
         }
     }
 

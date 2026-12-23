@@ -138,6 +138,7 @@ private fun getFromCommandLine(args: List<String>) {
                     override fun state(text: String) { if (text != last) { last = text; println(text) } }
                     override fun title(text: String) = println("제목: $text")
                     override fun progress(fraction: Float?) {}
+                    override fun cut(most: Int) = println(Library.cutText(most))
                 }, Desk.lib.prefs.want.let { if (sound) it.copy(sound = true) else it })
                 got.files.forEach { println("저장: ${it.path} (${it.length()} bytes)") }
                 if (got.partial) { println(Library.PARTIAL); failed = true }
@@ -166,7 +167,7 @@ fun Screen() {
 
     MainScreen(Desk.lib, shell, Paths.appName, "붙여넣기 버튼을 누르면 바로 받습니다", true, { settings = true }, {
         Updater.ready?.let { r ->
-            UpdateBanner("새 버전 ${r.version} 준비됨" + if (r.notes.isEmpty()) "" else ": ${r.notes}", "다시 시작해서 업데이트", Desk.lib.items.none { it.running }) { Updater.restart() }
+            UpdateBanner("새 버전 ${r.version} 준비됨" + if (r.notes.isEmpty()) "" else ": ${r.notes}", "다시 시작해서 업데이트", Desk.lib.idle) { Updater.restart() }
         }
     }) {
         val p = LocalPalette.current

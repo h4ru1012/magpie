@@ -23,6 +23,7 @@ dependencies {
     // Linux ffmpeg builds come as .tar.xz.
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("org.tukaani:xz:1.10")
+    testImplementation("junit:junit:4.13.2")
 }
 
 tasks.processResources { from(rootProject.file("extension")) { into("extension") } }

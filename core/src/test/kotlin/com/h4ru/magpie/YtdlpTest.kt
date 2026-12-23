@@ -48,4 +48,12 @@ class YtdlpTest {
         assertEquals("영상의 일부를 받을 수 없어 멈췄습니다. 잠시 뒤 다시 시도해 주세요", Ytdlp.explain("ERROR: \nERROR: fragment 2 not found, unable to continue", "https://a.com/v"))
         assertEquals("받지 못했습니다", Ytdlp.explain("ERROR: ", "https://a.com/v"))
     }
+
+    @Test fun aListThatWasCutOff() {
+        assertTrue(Ytdlp.more("[Bandcamp:album] Playlist A: b: Downloading 20 items of 30"))
+        assertTrue(Ytdlp.more("[x] Playlist A: Downloading 20 items"))
+        assertTrue(!Ytdlp.more("[x] Playlist A: Downloading 20 items of 20"))
+        assertTrue(!Ytdlp.more("[x] Playlist A: Downloading 3 items of 3"))
+        assertTrue(!Ytdlp.more("[download] Downloading item 1 of 20"))
+    }
 }

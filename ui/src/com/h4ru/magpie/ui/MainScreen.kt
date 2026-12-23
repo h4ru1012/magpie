@@ -122,7 +122,7 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
 
     lib.asking.let { asking -> if (asking.isNotEmpty()) key(asking) { WantDialog(lib, asking, lib::asked) { links, w -> lib.asked(); lib.take(links, w) } } }
     lib.again?.let { (links, want) ->
-        Ask("전에 받은 링크입니다", if (links.size == 1) "파일이 아직 있습니다. 하나 더 받을까요?" else "${links.size}개는 전에 받았고 파일이 아직 있습니다. 하나씩 더 받을까요?", "다시 받기", { lib.again = null }) { lib.again = null; lib.add(links, want) }
+        Ask("전에 받은 링크입니다", if (links.size == 1) "파일이 아직 있습니다. 하나 더 받을까요?" else "${links.size}개는 전에 받았고 파일이 아직 있습니다. 하나씩 더 받을까요?", "다시 받기", lib::answered) { lib.answered(); lib.add(links, want) }
     }
     lib.items.firstOrNull { it.choice != null }?.let { item -> item.choice?.let { PickDialog(lib.host, item.shown, it) { item.job?.cancel() } } }
     shell.dialog?.invoke()
@@ -190,7 +190,7 @@ private fun ItemRow(lib: Library, shell: Shell, item: Item) {
         Status.Busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
         Status.Failed -> item.error.orEmpty()
         Status.Done -> item.making ?: if (item.files.isEmpty()) "이 기기에는 파일이 없습니다" else if (!there) "파일을 옮겼거나 지웠습니다" else listOfNotNull(
-            "★".takeIf { item.fav }, "소리".takeIf { item.sound }, Library.PARTIAL.takeIf { item.partial }, "${item.media.size}개".takeIf { item.media.size > 1 },
+            "★".takeIf { item.fav }, "소리".takeIf { item.sound }, Library.PARTIAL.takeIf { item.partial }, Library.cutText(item.most).takeIf { item.most > 0 }, "${item.media.size}개".takeIf { item.media.size > 1 },
             sizeText(item.files.sumOf { it.bytes }), item.tags.joinToString(" ") { "#$it" }.ifEmpty { null },
         ).joinToString(" · ")
     }

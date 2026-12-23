@@ -2,6 +2,8 @@ package com.h4ru.magpie
 
 /** gallery-dl: what yt-dlp is for video, for photo posts of a few hundred sites. */
 object Gallery {
+    /** So many files of one link. */
+    const val MOST = 100
     private const val PHOTO = "extension in ('jpg','jpeg','png','webp','gif','avif','heic','bmp')"
 
     /**
@@ -14,7 +16,7 @@ object Gallery {
 
     /** A link can also be a whole account, so there is a limit. */
     fun options(dir: String, photosOnly: Boolean, cookies: String?, rate: Int = 0): List<String> = buildList {
-        addAll(listOf("--config-ignore", "--no-input", "--no-mtime", "--no-colors", "--range", "1-100", "-D", dir, "-f", "{category}_{num|page|id}_{filename[:60]}.{extension}"))
+        addAll(listOf("--config-ignore", "--no-input", "--no-mtime", "--no-colors", "--range", "1-$MOST", "-D", dir, "-f", "{category}_{num|page|id}_{filename[:60]}.{extension}"))
         if (rate > 0) { add("--limit-rate"); add("${rate}k") }
         if (photosOnly) { add("--filter"); add(PHOTO) }
         if (cookies != null) { add("--cookies"); add(cookies) }

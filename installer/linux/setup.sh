@@ -28,10 +28,14 @@ drop() { rm -rf -- "$1/bin" "$1/lib" "$1/uninstall.sh"; rmdir -- "$1" 2>/dev/nul
 keep_others() { local f n t i; while IFS= read -r -d '' f; do
   n="${f##*/}"; t="$2/$n"; i=2
   while [ -e "$t" ]; do t="$2/($i) $n"; i=$((i + 1)); done
-  mv -T -- "$f" "$t"
+  mv -T -- "$f" "$t" || true # what cannot be moved stays, see settle
 done < <(find "$1" -mindepth 1 -maxdepth 1 ! -name bin ! -name lib ! -name uninstall.sh -print0); }
 # Finishes what a run that was cut short left in $old: it may be the only copy.
-settle() { [ -e "$old" ] || return 0; if [ ! -e "$dir" ]; then mv -T -- "$old" "$dir"; else keep_others "$old" "$dir" && rm -rf -- "$old"; fi; }
+# What could not be moved out of it is kept beside the app under a name that no setup deletes.
+settle() { [ -e "$old" ] || return 0; if [ ! -e "$dir" ]; then mv -T -- "$old" "$dir"; return; fi
+  keep_others "$old" "$dir"; drop "$old"; [ -e "$old" ] || return 0
+  local t="$dir.files" i=2; while [ -e "$t" ]; do t="$dir.files-$i"; i=$((i + 1)); done
+  mv -T -- "$old" "$t"; say "옮기지 못한 파일은 여기에 있습니다: $t" "Files that could not be moved are here: $t"; }
 running() { local p; for p in /proc/[0-9]*/exe; do case "$(readlink "$p" 2>/dev/null)" in "$dir/bin/Magpie"*|"${before:-$dir}/bin/Magpie"*) return 0;; esac; done; return 1; }
 
 # One at a time: closing the app starts a pending update, which must not meet a setup run by hand.
@@ -58,7 +62,7 @@ if [ -n "$remove" ]; then
   rm -f -- "$desktop" "$icon"
   [ "$(readlink "$link" 2>/dev/null)" = "$dir/bin/Magpie" ] && rm -f -- "$link"
   if [ -n "$data" ]; then
-    for n in tools cookies work web updates settings.properties login.log history.json history.json.part instance.json extension; do rm -rf -- "$share/magpie/$n"; done
+    for n in tools cookies work web updates settings.properties settings.properties.part login.log history.json history.json.part instance.json extension; do rm -rf -- "$share/magpie/$n"; done
     rmdir -- "$share/magpie" 2>/dev/null || true
   fi
   say "까치를 지웠습니다. 받은 영상은 그대로 있습니다." "Magpie is removed. Your videos are still there."

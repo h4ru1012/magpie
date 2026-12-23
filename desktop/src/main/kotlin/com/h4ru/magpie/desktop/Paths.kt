@@ -1,8 +1,10 @@
 package com.h4ru.magpie.desktop
 
 import com.h4ru.magpie.Site
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.Locale
 import java.util.Properties
@@ -116,7 +118,13 @@ object Settings {
     private val file = File(Paths.data, "settings.properties")
     private val props = Properties().apply { if (file.isFile) file.inputStream().use(::load) }
 
-    @Synchronized private fun save() { Paths.data.mkdirs(); file.outputStream().use { props.store(it, null) } }
+    /** Moved into place whole, as the history is: a full disk must not cost the settings. */
+    @Synchronized private fun save() {
+        runCatching {
+            val part = Paths.privately(File(Paths.data, "settings.properties.part"), ByteArrayOutputStream().also { props.store(it, null) }.toByteArray())
+            Files.move(part.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }.onFailure { System.err.println("settings: ${it.message}") }
+    }
 
     var saveDir: File
         get() = props.getProperty("saveDir")?.let(::File) ?: Paths.defaultSaveDir

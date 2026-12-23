@@ -1,0 +1,124 @@
+package com.h4ru.magpie.desktop
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import com.h4ru.magpie.Kind
+import com.h4ru.magpie.Want
+import com.h4ru.magpie.ui.Action
+import com.h4ru.magpie.ui.Got
+import com.h4ru.magpie.ui.Host
+import com.h4ru.magpie.ui.Item
+import com.h4ru.magpie.ui.Kept
+import com.h4ru.magpie.ui.Library
+import com.h4ru.magpie.ui.Listener
+import com.h4ru.magpie.ui.backup
+import com.h4ru.magpie.ui.restoreBackup
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The list that both apps share, on a system that has nothing. */
+class LibraryTest {
+    private open class Fake : Host {
+        val kept = mutableMapOf<String, Kept>()
+        val asked = AtomicInteger()
+        override val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        override fun get(key: String): String? = null
+        override fun put(key: String, value: String) {}
+        override fun readHistory(): String? = null
+        override fun writeHistory(text: String) {}
+        override suspend fun download(item: Item, listener: Listener) = Got(listOf(file(item.url)), false)
+        override suspend fun ask(url: String, options: List<String>): String { asked.incrementAndGet(); delay(50); return """{"title":"t","entries":[{"_type":"url","url":"https://a.com/1"}]}""" }
+        override suspend fun askGallery(url: String, options: List<String>) = ""
+        override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit) = 0 to ""
+        override fun workDir() = File(".")
+        override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T = block(file.at)
+        override suspend fun keep(item: Item, file: File, name: String) = file(name)
+        override fun look(at: String) = kept.getValue(at)
+        override fun exists(file: Kept) = true
+        override suspend fun hash(file: Kept): String? = null
+        override fun delete(file: Kept) = true
+        override fun say(text: String) {}
+        override fun open(file: Kept) {}
+        override fun browse(url: String) {}
+        override fun copy(text: String) {}
+        override fun paste(): String? = null
+        override fun export(name: String) {}
+        override fun import() {}
+        override suspend fun picture(file: Kept, size: Int): ImageBitmap? = null
+        override suspend fun picture(file: File, size: Int): ImageBitmap? = null
+        @Composable override fun Player(file: Kept, modifier: Modifier) {}
+        override fun actions(item: Item) = emptyList<Action>()
+        fun file(name: String) = Kept(name, name, Kind.VIDEO, 1).also { kept[name] = it }
+    }
+
+    private fun wait(what: () -> Boolean) { for (i in 1..500) { if (what()) return; Thread.sleep(10) }; error("did not happen") }
+
+    @Test fun questionsAboutOldLinksWaitForEachOther() {
+        val lib = Library(Fake())
+        lib.add(listOf("https://a.com/1", "https://a.com/2"), Want())
+        wait { lib.items.all { !it.running } }
+        lib.take(listOf("https://a.com/1"), Want())
+        lib.take(listOf("https://a.com/2"), Want())
+        lib.take(listOf("https://a.com/2"), Want())
+        assertEquals(listOf("https://a.com/1"), lib.again?.first); lib.answered()
+        assertEquals(listOf("https://a.com/2"), lib.again?.first); lib.answered()
+        assertNull(lib.again)
+    }
+
+    @Test fun whatWasMadeDuringADownloadStays() {
+        val go = CompletableDeferred<Unit>()
+        val host = object : Fake() { override suspend fun download(item: Item, listener: Listener): Got { go.await(); return super.download(item, listener) } }
+        val lib = Library(host)
+        lib.add(listOf("https://a.com/1"), Want())
+        val item = lib.items.single()
+        lib.change(item) { files = files + host.file("gif").copy(made = true) }
+        go.complete(Unit)
+        wait { !item.running }
+        assertEquals(listOf("https://a.com/1", "gif"), item.files.map { it.name })
+    }
+
+    @Test fun aBackupIsNotTiedToOtherFiles() {
+        val old = Fake()
+        val from = Library(old)
+        from.add(listOf("https://a.com/1", "https://a.com/2"), Want())
+        wait { from.items.all { !it.running } }
+        val new = Fake()
+        new.kept["https://a.com/1"] = Kept("https://a.com/1", "another.mp4", Kind.VIDEO, 1)
+        new.file("https://a.com/2")
+        val to = Library(new)
+        assertEquals(2, to.restoreBackup(from.backup()))
+        assertEquals(listOf(0, 1), to.items.sortedBy { it.url }.map { it.files.size })
+    }
+
+    @Test fun twoLooksAskOnce() = runBlocking {
+        val host = Fake()
+        val lib = Library(host)
+        lib.subs.read("""[{"url":"https://a.com/list","seen":["-"]}]""")
+        listOf(async { lib.subs.look() }, async { lib.subs.look() }).awaitAll()
+        assertEquals(1, host.asked.get())
+    }
+
+    @Test fun theListCanBeReadWhileItChanges() {
+        val lib = Library(Fake())
+        lib.addSaved((1..500).map { Item("https://a.com/$it", Want()) })
+        var wrong: Throwable? = null
+        val reader = thread { try { repeat(2000) { lib.items.none { it.url == "x" } } } catch (e: Throwable) { wrong = e } }
+        while (reader.isAlive) { val i = Item("https://b.com", Want()); lib.addSaved(listOf(i)); lib.remove(i) }
+        assertNull(wrong)
+        assertTrue(lib.items.size == 500)
+    }
+}

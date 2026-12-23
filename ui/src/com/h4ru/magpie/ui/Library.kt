@@ -39,6 +39,8 @@ interface Listener {
     fun kept(file: Kept) {}
     /** A broadcast is being recorded until [stop] is called; null when that is over. */
     fun recording(stop: (() -> Unit)?) {}
+    /** Only the first [most] of a list were asked for, and there may be more. */
+    fun cut(most: Int) {}
     /** Lets the user pick from [files]; without a user all are kept. */
     suspend fun choose(files: List<File>): List<File> = files
 }
@@ -54,6 +56,8 @@ class Item(val url: String, want: Want) {
     var files by mutableStateOf<List<Kept>>(emptyList())
     var error by mutableStateOf<String?>(null)
     var partial by mutableStateOf(false)
+    /** Not 0: a list was cut off after so many. */
+    var most by mutableStateOf(0)
     var running by mutableStateOf(false)
     var fav by mutableStateOf(false)
     var tags by mutableStateOf<List<String>>(emptyList())
@@ -168,7 +172,11 @@ class Prefs(private val host: Host) {
 
 /** The download list. It belongs to the process and not to a window. */
 class Library(val host: Host) {
-    val items = mutableStateListOf<Item>()
+    private val list = mutableStateListOf<Item>()
+    /** As they are now. Several threads change the list, and one that goes through it must not meet that. */
+    val items: List<Item> get() = list.toList()
+    /** Nothing would be lost if the app ended now. */
+    val idle get() = items.none { it.running || it.making != null }
     val prefs = Prefs(host)
     private val slots = Slots { prefs.parallel } // sites block who asks for much at once
 
@@ -176,11 +184,13 @@ class Library(val host: Host) {
     val asking get() = asks.firstOrNull().orEmpty()
     private var asks by mutableStateOf<List<List<String>>>(emptyList())
     /** Links that were downloaded before, and how they were to be downloaded now. */
-    var again by mutableStateOf<Pair<List<String>, Want>?>(null)
+    val again get() = agains.firstOrNull()
+    private var agains by mutableStateOf<List<Pair<List<String>, Want>>>(emptyList())
 
     /** One question after the other: a new one must not push out the one on the screen. */
     @Synchronized fun ask(links: List<String>) { if (links !in asks) asks = asks + listOf(links) }
     @Synchronized fun asked() { asks = asks.drop(1) }
+    @Synchronized fun answered() { agains = agains.drop(1) }
 
     /** False when there is no link in [text]. */
     fun offer(text: String, ask: Boolean = prefs.ask): Boolean {
@@ -191,34 +201,35 @@ class Library(val host: Host) {
     }
 
     /** Downloads what is new of [links] and asks about the rest. */
-    fun take(links: List<String>, want: Want) {
+    @Synchronized fun take(links: List<String>, want: Want) {
         val (old, new) = links.partition { l -> has(l, want) }
         add(new, want)
-        if (old.isNotEmpty()) again = old to want
+        if (old.isNotEmpty() && (old to want) !in agains) agains = agains + (old to want)
     }
 
     fun has(link: String, want: Want = prefs.want): Boolean = Links.key(link).let { key ->
         items.any { it.key == key && it.sound == want.sound && !it.want.cut && !want.cut && !it.running && it.error == null && !it.partial && it.files.any(host::exists) }
     }
 
-    fun add(links: List<String>, want: Want, auto: Boolean = false) = links.asReversed().forEach { link ->
+    @Synchronized fun add(links: List<String>, want: Want, auto: Boolean = false) = links.asReversed().forEach { link ->
         val key = Links.key(link)
         val old = items.firstOrNull { it.key == key && it.sound == want.sound && it.want.from == want.from && it.want.to == want.to && (it.running || it.error != null || it.partial) }
         if (old?.running == true) return@forEach
         // A try that failed goes on where it was.
-        if (old != null) { items.remove(old); old.want = want }
+        if (old != null) { list.remove(old); old.want = want }
         val item = old ?: Item(link, want).apply { added = System.currentTimeMillis() }
         item.auto = auto
-        items.add(0, item)
+        list.add(0, item)
         start(item)
     }
 
     /** Starts again what subscriptions were downloading when the app was ended. */
     fun resume() = items.filter { it.auto && it.error == CUT }.forEach(::start)
 
-    fun start(item: Item) {
+    @Synchronized fun start(item: Item) {
         if (item.running) return
         item.error = null
+        item.most = 0
         item.state = "차례 기다리는 중"
         item.running = true
         save()
@@ -227,7 +238,8 @@ class Library(val host: Host) {
             override fun state(text: String) { item.state = text }
             override fun title(text: String) { item.title = text }
             override fun progress(fraction: Float?) { item.progress = fraction }
-            override fun kept(file: Kept) { item.files += file; save() }
+            override fun kept(file: Kept) = change(item) { files += file }
+            override fun cut(most: Int) { item.most = most }
             override fun recording(stop: (() -> Unit)?) { item.stop = stop }
             override suspend fun choose(files: List<File>): List<File> = slots.outside {
                 val c = Choice(files, CompletableDeferred())
@@ -240,10 +252,12 @@ class Library(val host: Host) {
             try {
                 var tries = 0
                 while (true) try {
-                    val before = item.files
                     val got = slots.use { host.download(item, listener) }
-                    item.files = (if (got.partial) (before + got.files).distinctBy { it.at } else got.files + before.filter { it.made })
-                    item.partial = got.partial
+                    // Not from the start of the download: something may have been made in the meantime.
+                    change(item) {
+                        files = if (got.partial) (files + got.files).distinctBy { it.at } else got.files + files.filter { it.made }
+                        partial = got.partial
+                    }
                     break
                 } catch (e: Exception) {
                     if (e is CancellationException || !prefs.retry || tries >= RETRY.size || !Ytdlp.passing(e.message.orEmpty())) throw e
@@ -263,12 +277,12 @@ class Library(val host: Host) {
                 item.stop = null
                 save()
                 host.finished(item)
-                if (items.none { it.running || it.making != null }) host.busy(false)
+                if (idle) host.busy(false)
             }
         }
     }
 
-    fun remove(item: Item) { items.remove(item); save() }
+    @Synchronized fun remove(item: Item) { list.remove(item); save() }
 
     /** Also removes the files. Those that cannot be removed stay in the list. */
     fun removeWithFiles(item: Item) {
@@ -279,17 +293,17 @@ class Library(val host: Host) {
         host.say("지우지 못한 파일이 있습니다")
     }
 
-    fun clear() { items.removeAll { !it.running && !it.fav && it.making == null }; save() }
+    @Synchronized fun clear() { list.removeAll { !it.running && !it.fav && it.making == null }; save() }
 
     fun cancelAll() = items.forEach { it.job?.cancel(); it.makingJob?.cancel() }
 
-    fun change(item: Item, change: Item.() -> Unit) { item.change(); save() }
+    @Synchronized fun change(item: Item, change: Item.() -> Unit) { item.change(); save() }
 
-    fun items() = JSONArray(items.toList().map(::json))
+    fun items() = JSONArray(items.map(::json))
     @Synchronized fun save() = host.writeHistory(items().toString())
     val subs = Subs(this)
 
-    private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial)
+    private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial).put("most", i.most)
         // Read again only when the app was closed in the middle.
         .put("error", if (i.running) CUT else i.error)
         .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added).put("auto", i.auto)
@@ -297,8 +311,11 @@ class Library(val host: Host) {
 
     fun restore() {
         val all = host.readHistory()?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return
-        items.addAll(read(all))
+        list.addAll(read(all))
     }
+
+    /** Puts [more] below what is there. */
+    @Synchronized fun addSaved(more: List<Item>) { list.addAll(more); save() }
 
     fun read(all: JSONArray): List<Item> = (0 until all.length()).mapNotNull { n -> all.optJSONObject(n)?.let(::item) }
 
@@ -309,6 +326,7 @@ class Library(val host: Host) {
             title = s("title")
             error = s("error") ?: s("state").takeIf { o.optBoolean("failed") } // Android up to 0.6.3
             partial = o.optBoolean("partial")
+            most = o.optInt("most")
             fav = o.optBoolean("fav")
             added = o.optLong("added")
             auto = o.optBoolean("auto")
@@ -327,6 +345,7 @@ class Library(val host: Host) {
 
     companion object {
         const val PARTIAL = "일부는 받지 못했습니다"
+        fun cutText(most: Int) = "앞의 ${most}개까지만 받았습니다. 더 있을 수 있습니다"
         private const val CUT = "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요"
         private val RETRY = listOf(1, 5, 20)
     }

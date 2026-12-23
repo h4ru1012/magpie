@@ -140,17 +140,19 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
                         }
                         Text(if (wrong) "3:20 처럼 적고, 끝은 처음보다 뒤여야 합니다" else "예: 3:20 ~ 5:00" + (listing?.seconds?.takeIf { it > 0 }?.let { " (전체 ${Want.clock(it)})" }.orEmpty()), Modifier.padding(start = 20.dp, top = 6.dp), color = if (wrong) p.bad else p.muted, fontSize = 12.sp)
                     }
-                    if (entries.isNotEmpty()) Row(Modifier.padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (entries.any { !Links.isList(it.url) }) Row(Modifier.padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${entries.size}개 가운데 ${chosen.size}개", Modifier.weight(1f), color = p.muted, fontSize = 13.sp)
-                        TextButton({ chosen = if (chosen.isEmpty()) entries.map { it.url }.filterNot { lib.has(it, want) }.toSet() else emptySet() }) { Text(if (chosen.isEmpty()) "안 받은 것 모두" else "모두 풀기") }
+                        TextButton({ chosen = if (chosen.isEmpty()) entries.map { it.url }.filterNot { Links.isList(it) || lib.has(it, want) }.toSet() else emptySet() }) { Text(if (chosen.isEmpty()) "안 받은 것 모두" else "모두 풀기") }
                     }
                 }
                 items(entries, key = { it.url }) { e ->
                     val on = e.url in chosen
-                    Row(Modifier.fillMaxWidth().clickable { chosen = if (on) chosen - e.url else chosen + e.url }.padding(horizontal = 20.dp, vertical = 9.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                        Icon(Icons.Check, if (on) "고름" else "고르지 않음", Modifier.size(18.dp), tint = if (on) p.good else p.track)
+                    // A channel's playlists: what is in one is chosen after it is opened, or its first videos would all come.
+                    val inner = Links.isList(e.url)
+                    Row(Modifier.fillMaxWidth().clickable { if (inner) { listing = null; chosen = emptySet(); url = e.url } else chosen = if (on) chosen - e.url else chosen + e.url }.padding(horizontal = 20.dp, vertical = 9.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        if (!inner) Icon(Icons.Check, if (on) "고름" else "고르지 않음", Modifier.size(18.dp), tint = if (on) p.good else p.track)
                         Text(e.title, Modifier.weight(1f), fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(if (lib.has(e.url, want)) "받음" else if (e.seconds > 0) Want.clock(e.seconds) else "", color = p.muted, fontSize = 12.sp)
+                        Text(if (inner) "열기" else if (lib.has(e.url, want)) "받음" else if (e.seconds > 0) Want.clock(e.seconds) else "", color = p.muted, fontSize = 12.sp)
                     }
                 }
             }
