@@ -110,6 +110,9 @@ data class Login(val label: String, val domain: String, val url: String, val coo
             .map { it.name.removeSuffix(".txt") }.filter { of(it) == null }.sorted().map(::custom)
     }
 
+    /** When it ends, in milliseconds; null when that is not known. */
+    val until: Long? get() = Paths.cookieFile(domain).takeIf { cookie.isNotEmpty() && it.isFile }?.readLines()?.map { it.split('\t') }?.firstOrNull { it.getOrNull(5) == cookie }?.getOrNull(4)?.toLongOrNull()?.takeIf { it > 0 }?.times(1000)
+
     val loggedIn get() = Paths.cookieFile(domain).let { f -> f.isFile && f.readText().lines().any { l -> l.split('\t').getOrNull(5).let { it != null && (cookie.isEmpty() || it == cookie) } } }
 }
 

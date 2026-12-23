@@ -8,7 +8,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import com.h4ru.magpie.Links
 import com.h4ru.magpie.Updates
+import com.h4ru.magpie.isMedia
 import com.h4ru.magpie.kindOf
+import com.h4ru.magpie.ui.Account
 import com.h4ru.magpie.ui.Action
 import com.h4ru.magpie.ui.backup
 import com.h4ru.magpie.ui.importBackup
@@ -86,6 +88,16 @@ object Desk : Host {
         noting?.cancel()
         noting = scope.launch { delay(5000); note = null }
     }
+
+    override suspend fun strays(known: List<Kept>): List<Kept> = withContext(Dispatchers.IO) {
+        val have = known.map { File(it.at) }.toSet()
+        // As deep as [Folders] goes. Hidden ones are being written.
+        Settings.saveDir.walk().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") && (isMedia(it.name) || it.extension == "txt") && it !in have && it.length() > 0 }
+            .sortedByDescending { it.lastModified() }.map { look(it.path) }.toList()
+    }
+
+    override fun logins() = (Login.all + Login.customs()).filter { it.loggedIn }.map { Account(it.domain, it.label, it.until) }
+    override fun login(domain: String) = loginAgain(Login.of(domain) ?: Login.custom(domain))
 
     override fun open(file: Kept) = open(File(file.at))
 

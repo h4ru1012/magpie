@@ -34,9 +34,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -100,9 +100,10 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
     val p = LocalPalette.current
     fun submit(ask: Boolean = lib.prefs.ask) { if (lib.offer(link, ask)) { link = ""; message = null } else message = "링크를 찾지 못했습니다" }
 
+    LaunchedEffect(Unit) { lib.logins.check() }
+    val shown = lib.prefs.sort.of(if (shell.filter.on) lib.items.filter(shell.filter::has) else lib.items)
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            val shown = lib.prefs.sort.of(if (shell.filter.on) lib.items.filter(shell.filter::has) else lib.items)
             if (shell.picked != null) PickBar(lib, shell, shown) else Header(name, lib.items.size, onSettings) {
                 if (lib.items.isNotEmpty()) {
                     IconButton({ shell.search = !shell.search; shell.filter = Filter() }) { Icon(if (shell.search) Icons.Close else Icons.Search, "찾기", Modifier.size(if (shell.search) 16.dp else 20.dp)) }
@@ -110,6 +111,13 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
                 }
             }
             banner()
+            lib.logins.note?.let { n ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(p.field).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(n.text, Modifier.weight(1f), fontSize = 13.sp)
+                    TextButton({ lib.logins.renew(n.domain) }) { Text("로그인", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                    IconButton(lib.logins::hush) { Icon(Icons.Close, "알림 닫기", Modifier.size(12.dp), tint = p.muted) }
+                }
+            }
             if (shell.search) SearchBar(lib, shell)
             when {
                 lib.items.isEmpty() -> EmptyHint(Modifier.weight(1f), hint)
@@ -125,7 +133,7 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
                 lib.host.paste()?.let { link = it; if (pasteStarts) submit() }
             }, { submit(true) }, { submit() })
         }
-        shell.viewing?.let { (item, index) -> Viewer(lib, item, index) { shell.viewing = null } }
+        shell.viewing?.let { (item, index) -> key(item) { Viewer(lib, shown, item, index) { shell.viewing = null } } }
     }
 
     lib.asking.let { asking -> if (asking.isNotEmpty()) key(asking) { WantDialog(lib, asking, lib::asked) { links, w -> lib.asked(); lib.take(links, w) } } }
@@ -150,7 +158,7 @@ private fun SearchBar(lib: Library, shell: Shell) {
     val f = shell.filter
     fun set(new: Filter) { shell.filter = new }
     Field(f.text, { set(f.copy(text = it)) }, "제목, 주소, 태그로 찾기", Modifier.fillMaxWidth().padding(horizontal = 16.dp), 44, ImeAction.Search)
-    val sites = remember(lib.items.size) { lib.items.groupingBy { it.site }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.take(12) }
+    val sites = remember(lib.items.size) { lib.items.groupingBy { it.site }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.filter(String::isNotEmpty).take(12) }
     val tags = lib.items.flatMap { it.tags }.distinct().sorted()
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(6.dp)) {
         Box {
@@ -268,21 +276,21 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
     }
     item.making?.let { return listOf(Action("변환 멈추기") { item.makingJob?.cancel() }) }
     return buildList {
-        if (item.error != null || item.partial) add(Action(if (item.left > 0) "이어받기" else if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { lib.start(item) })
-        if (item.error == null && !item.partial && !there) add(Action(if (item.paused) "이어받기" else "다시 받기") { lib.start(item) })
+        if (item.linked && (item.error != null || item.partial)) add(Action(if (item.left > 0) "이어받기" else if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { lib.start(item) })
+        if (item.linked && item.error == null && !item.partial && !there) add(Action(if (item.paused) "이어받기" else "다시 받기") { lib.start(item) })
         if (there) add(Action("열기") { view(lib, shell, item) })
         if (there) addAll(host.actions(listOf(item)))
         add(Action(if (item.fav) "즐겨찾기 풀기" else "즐겨찾기", more = true) { lib.change(item) { fav = !fav } })
         add(Action("여러 개 고르기", more = true) { shell.mark(item) })
         add(Action("태그", more = true) { shell.dialog = { TagDialog(lib, listOf(item)) { shell.dialog = null } } })
-        if (!item.sound && item.files.any { it.kind == Kind.VIDEO }) add(Action("소리만 받기", more = true) { lib.take(listOf(item.url), item.want.copy(sound = true)) })
+        if (item.linked && !item.sound && item.files.any { it.kind == Kind.VIDEO }) add(Action("소리만 받기", more = true) { lib.take(listOf(item.url), item.want.copy(sound = true)) })
         if (there) com.h4ru.magpie.Convert.To.entries.forEach { to ->
             val files = item.files.filter { (it.kind == Kind.VIDEO || it.kind == Kind.SOUND && to == com.h4ru.magpie.Convert.To.TRIM) && host.exists(it) }
             if (files.isNotEmpty()) add(Action(to.label, more = true) { shell.dialog = { ConvertDialog(files, to, { shell.dialog = null }) { f, m -> shell.dialog = null; lib.convert(item, f, m) } } })
         }
         if (there) item.files.first().let { f -> add(Action("다른 앱으로 열기", more = true) { host.open(f) }) }
-        add(Action("원래 글 보기", more = true) { host.browse(item.url) })
-        add(Action("링크 복사", more = true) { host.copy(item.url); host.say("링크를 복사했습니다") })
+        if (item.linked) add(Action("원래 글 보기", more = true) { host.browse(item.url) })
+        if (item.linked) add(Action("링크 복사", more = true) { host.copy(item.url); host.say("링크를 복사했습니다") })
         add(Action("목록에서 지우기", more = true) {
             if (lib.secret(item)) shell.confirm("비공개로 받은 것입니다", "비공개 파일은 이 목록에서만 열 수 있어 파일을 두고 지울 수 없습니다. 남기려면 먼저 갤러리로 꺼내 주세요.", "파일까지 지우기") { lib.removeWithFiles(listOf(item)) }
             else lib.remove(item)
@@ -343,34 +351,6 @@ private fun PickDialog(host: Host, title: String, choice: Choice, onCancel: () -
     )
 }
 
-/** Shows an item's files one at a time, inside the app. */
-@Composable
-private fun Viewer(lib: Library, item: Item, first: Int, onClose: () -> Unit) {
-    var at by remember(item) { mutableIntStateOf(first) }
-    val file = item.files.getOrNull(at) ?: return onClose()
-    Column(Modifier.fillMaxSize().background(Color.Black).clickable(enabled = false) {}) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClose) { Icon(Icons.Back, "닫기", Modifier.size(22.dp), tint = Color.White) }
-            Text(file.name, Modifier.weight(1f), color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (item.files.size > 1) {
-                TextButton({ at-- }, enabled = at > 0) { Text("이전", color = if (at > 0) Color.White else Color.Gray) }
-                Text("${at + 1}/${item.files.size}", color = Color.White, fontSize = 13.sp)
-                TextButton({ at++ }, enabled = at < item.files.lastIndex) { Text("다음", color = if (at < item.files.lastIndex) Color.White else Color.Gray) }
-            }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
-            when (file.kind) {
-                Kind.PHOTO -> {
-                    val pic by produceState<ImageBitmap?>(null, file) { value = null; value = lib.host.picture(file, 0) }
-                    pic?.let { Image(it, file.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-                }
-                Kind.TEXT -> TextButton({ lib.host.open(file) }) { Text("글 열기", color = Color.White) }
-                else -> key(file) { lib.host.Player(file, Modifier.fillMaxSize()) }
-            }
-        }
-    }
-}
-
 /** How much was downloaded, and from where. */
 @Composable
 fun StatsDialog(items: List<Item>, onClose: () -> Unit) {
@@ -388,7 +368,7 @@ fun StatsDialog(items: List<Item>, onClose: () -> Unit) {
                 Line("최근 30일", line(done.filter { it.added > month }))
                 listOf(Kind.VIDEO, Kind.PHOTO, Kind.SOUND).forEach { k -> done.flatMap { it.files }.filter { it.kind == k }.let { f -> if (f.isNotEmpty()) Line(k.label, "${f.size}개 · ${sizeText(f.sumOf { it.bytes })}") } }
                 Text("사이트", Modifier.padding(top = 12.dp, bottom = 2.dp), color = p.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                done.groupBy { it.site }.entries.sortedByDescending { it.value.size }.take(20).forEach { (site, list) -> Line(site, line(list)) }
+                done.groupBy { it.site }.entries.sortedByDescending { it.value.size }.take(20).forEach { (site, list) -> Line(site.ifEmpty { "알 수 없음" }, line(list)) }
                 Text("지금 목록에 있는 것만 셉니다", Modifier.padding(top = 10.dp), color = p.muted, fontSize = 12.sp)
             }
         },

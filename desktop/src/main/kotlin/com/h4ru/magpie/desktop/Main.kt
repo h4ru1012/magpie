@@ -186,7 +186,7 @@ private fun SettingsPage(shell: Shell, onBack: () -> Unit) {
     var logins by remember { mutableIntStateOf(0) } // bumped to re-read login state
     var site by remember { mutableStateOf("") }
 
-    fun login(l: Login) { loggingIn = true; openLogin(l, { note = it }) { logins++; loggingIn = false } }
+    fun login(l: Login) { loggingIn = true; openLogin(l, { note = it }) { logins++; loggingIn = false; lib.logins.check() } }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -215,7 +215,7 @@ private fun SettingsPage(shell: Shell, onBack: () -> Unit) {
                 (Login.all + Login.customs()).forEach { l ->
                     val on = l.loggedIn
                     SettingRow(l.label, if (on) "로그인됨 · 로그아웃" else "로그인", good = on, enabled = on || !loggingIn) {
-                        if (on) { Paths.cookieFile(l.domain).delete(); logins++ } else login(l)
+                        if (on) { Paths.cookieFile(l.domain).delete(); logins++; lib.logins.forget(l.domain) } else login(l)
                     }
                 }
             }
@@ -261,6 +261,13 @@ private fun chooseCookies(): File? {
 }
 
 private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+/** From the main screen, where only [Desk.say] is heard. */
+internal fun loginAgain(login: Login) {
+    if (loggingIn) return
+    loggingIn = true
+    openLogin(login, { it?.let(Desk::say) }) { loggingIn = false; Desk.lib.logins.check() }
+}
 
 /** Opens the site's login page in a browser window and keeps its cookies, see [BrowserLogin]. */
 private fun openLogin(login: Login, message: (String?) -> Unit, done: () -> Unit) {

@@ -12,6 +12,8 @@ import com.h4ru.magpie.Links
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.Ytdlp
 import com.h4ru.magpie.kindOf
+import com.h4ru.magpie.postOf
+import com.h4ru.magpie.together
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -70,6 +72,8 @@ class Item(val url: String, want: Want) {
     var auto = false
     /** The name of that subscription. */
     var sub: String? = null
+    /** Files a backup knows that are not on this device, for [Library.adopt]. */
+    var lost: List<Kept> = emptyList()
     /** Stopped by the user, to go on later. */
     var paused by mutableStateOf(false)
     /** The folder its pieces are in, while there are some; see [Host.pieces]. */
@@ -87,6 +91,8 @@ class Item(val url: String, want: Want) {
 
     val key = Links.key(url)
     val site = Links.host(url)?.let(Links::domain).orEmpty()
+    /** Found in the save folder, and nobody knows where it came from. */
+    val linked = Links.host(url) != null
     val sound get() = want.sound
     val shown get() = title ?: url
     val media get() = files.filter { it.kind != Kind.TEXT }
@@ -140,6 +146,18 @@ interface Host {
     /** The same for what subscriptions brought, when there is more than one. */
     fun gathered(items: List<Item>) = say(Library.gatheredText(items))
     fun say(text: String)
+
+    /** Media in the save folder and in the app's own that are not among [known]. */
+    suspend fun strays(known: List<Kept>): List<Kept> = emptyList()
+    /** Android: asks to be allowed to see them first. [then] comes in any case. */
+    fun beforeStrays(then: () -> Unit) = then()
+    /** Android: lets the user allow what [delete] was refused. True when the files are gone. */
+    suspend fun insist(files: List<Kept>): Boolean = false
+
+    /** Logins that are there now. */
+    fun logins(): List<Account> = emptyList()
+    /** Opens the login of [Account.domain], although there is one. */
+    fun login(domain: String) {}
 
     fun open(file: Kept)
     fun browse(url: String)
@@ -317,6 +335,7 @@ class Library(val host: Host) {
                     change(item) {
                         files = if (got.partial) (files + got.files).distinctBy { it.at } else got.files + files.filter { it.made }
                         partial = got.partial
+                        lost = emptyList()
                     }
                     break
                 } catch (e: Exception) {
@@ -331,6 +350,7 @@ class Library(val host: Host) {
             } catch (e: Exception) {
                 e.printStackTrace()
                 item.error = e.message ?: "받지 못했습니다"
+                logins.failed(item.url, item.error!!)
             } finally {
                 item.running = false
                 item.progress = null
@@ -360,7 +380,8 @@ class Library(val host: Host) {
 
     /** Also removes the files. Those that cannot be removed stay in the list. */
     fun removeWithFiles(items: List<Item>) = host.scope.launch {
-        val left = withContext(Dispatchers.IO) { items.flatMap(::delete) }
+        var left = withContext(Dispatchers.IO) { items.flatMap(::delete) }
+        if (left.isNotEmpty() && host.insist(left)) left = withContext(Dispatchers.IO) { items.flatMap(::delete) }
         if (left.isNotEmpty()) host.say("지우지 못한 파일이 있습니다")
     }
 
@@ -369,6 +390,35 @@ class Library(val host: Host) {
         val left = item.files.filter { !shared(it, item) && host.exists(it) && !host.delete(it) }
         if (left.isEmpty()) remove(item) else { item.files = left; save() }
         return left
+    }
+
+    /** Files that were saved once and are not in the list: it was cleared, or the app is new here. */
+    suspend fun strays() = host.strays(items.flatMap { it.files })
+
+    /** Takes [files], the newest first, into the list. Returns how many posts they were. */
+    @Synchronized fun adopt(files: List<Kept>): Int {
+        var rest = files
+        var n = 0
+        for (i in items) {
+            val back = i.lost.mapNotNull { l -> rest.firstOrNull { it.name == l.name && it.bytes == l.bytes } }.distinct()
+            if (back.isEmpty()) continue
+            i.files += back
+            i.lost = i.lost.filter { l -> back.none { it.name == l.name } }
+            rest = rest - back.toSet()
+            n++
+        }
+        for ((post, own) in rest.groupBy { together(it.name) }) {
+            if (own.all { it.kind == Kind.TEXT }) continue
+            val sorted = own.sortedWith(compareBy({ it.kind == Kind.TEXT }, { it.name }))
+            val sound = own.none { it.kind != Kind.SOUND && it.kind != Kind.TEXT }
+            val link = postOf(own[0].name)
+            val old = link?.let(Links::key)?.let { key -> items.firstOrNull { it.key == key && it.sound == sound && !it.running && it.files.none(host::exists) } }
+            if (old != null) { old.files = sorted; old.error = null; old.partial = false }
+            else list.add(Item(link ?: "file:$post", Want(sound = sound, hidden = own.all(host::secret))).apply { title = post.takeIf { link == null } ?: sorted[0].name.substringBeforeLast('.'); this.files = sorted })
+            n++
+        }
+        save()
+        return n
     }
 
     /** Whether an item other than [item] has [file] too. */
@@ -392,12 +442,13 @@ class Library(val host: Host) {
     fun items() = JSONArray(items.map(::json))
     @Synchronized fun save() = host.writeHistory(items().toString())
     val subs = Subs(this)
+    val logins = Logins(host)
 
     private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial).put("most", i.most)
         // Read again only when the app was closed in the middle.
         .put("error", if (i.running) CUT else i.error)
         .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added).put("auto", i.auto)
-        .put("paused", i.paused).put("work", i.work).put("tried", i.tried).put("sub", i.sub)
+        .put("paused", i.paused).put("work", i.work).put("tried", i.tried).put("sub", i.sub).put("lost", JSONArray(i.lost.map(Kept::json)))
         .put("files", JSONArray(i.files.map(Kept::json)))
 
     fun restore() {
@@ -434,9 +485,12 @@ class Library(val host: Host) {
             tried = o.optLong("tried")
             sub = s("sub")
             tags = strings(o.optJSONArray("tags"))
-            files = o.optJSONArray("files")?.let { a -> (0 until a.length()).mapNotNull { file(a.opt(it)) } }.orEmpty()
+            files = files(o.optJSONArray("files"))
+            lost = files(o.optJSONArray("lost"))
         }
     }
+
+    private fun files(a: JSONArray?) = a?.let { (0 until it.length()).mapNotNull { n -> file(it.opt(n)) } }.orEmpty()
 
     private fun file(o: Any?): Kept? = when (o) {
         is String -> host.look(o)

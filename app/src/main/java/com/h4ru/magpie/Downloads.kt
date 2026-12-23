@@ -139,7 +139,7 @@ class Downloads(private val context: Context) {
             var dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
             synchronized(saving) {
                 for (part in sub.split('/').filter { it.isNotEmpty() }) {
-                    dir = children(tree, dir).firstOrNull { it.second == part && it.third }?.first
+                    dir = children(tree, dir).firstOrNull { it.name == part && it.folder }?.at
                         ?: DocumentsContract.createDocument(resolver, dir, DocumentsContract.Document.MIME_TYPE_DIR, part) ?: throw IOException(part)
                 }
             }
@@ -153,11 +153,28 @@ class Downloads(private val context: Context) {
         } finally { if (!saved) delete(uri) }
     }
 
-    /** Address, name and whether it is a folder. */
-    private fun children(tree: Uri, dir: Uri): List<Triple<Uri, String, Boolean>> {
-        val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+    /** A file, or a folder in [tree]. */
+    class Found(val at: Uri, val name: String, val folder: Boolean, val bytes: Long)
+
+    /** All that was saved, private files too, the newest first where Android tells. */
+    suspend fun all(): List<Found> = withContext(Dispatchers.IO) {
+        fun media(collection: Uri, folder: String): List<Found> = runCatching {
+            resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE), "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("$folder/Magpie/%"), "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
+                generateSequence { if (c.moveToNext()) Found(ContentUris.withAppendedId(collection, c.getLong(0)), c.getString(1).orEmpty(), false, c.getLong(2)) else null }.toList()
+            }
+        }.getOrNull().orEmpty()
+        fun inside(tree: Uri, dir: Uri, deep: Int): List<Found> = children(tree, dir).flatMap { if (!it.folder) listOf(it) else if (deep > 0) inside(tree, it.at, deep - 1) else emptyList() }
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        media(MediaStore.Video.Media.getContentUri(volume), Environment.DIRECTORY_MOVIES) + media(MediaStore.Images.Media.getContentUri(volume), Environment.DIRECTORY_PICTURES) +
+            media(MediaStore.Audio.Media.getContentUri(volume), Environment.DIRECTORY_MUSIC) +
+            tree?.let { t -> runCatching { inside(t, DocumentsContract.buildDocumentUriUsingTree(t, DocumentsContract.getTreeDocumentId(t)), 2) }.getOrNull() }.orEmpty() +
+            private.listFiles().orEmpty().filter { it.name !in saving }.sortedByDescending { it.lastModified() }.map { Found(FileProvider.getUriForFile(context, "com.h4ru.magpie.files", it), it.name, false, it.length()) }
+    }
+
+    private fun children(tree: Uri, dir: Uri): List<Found> {
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE)
         return resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir)), columns, null, null, null)?.use { c ->
-            generateSequence { if (c.moveToNext()) Triple(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), c.getString(1).orEmpty(), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) else null }.toList()
+            generateSequence { if (c.moveToNext()) Found(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), c.getString(1).orEmpty(), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0 else c.getLong(3)) else null }.toList()
         }.orEmpty()
     }
 

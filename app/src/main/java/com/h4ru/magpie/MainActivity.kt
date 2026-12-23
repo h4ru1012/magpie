@@ -3,12 +3,14 @@ package com.h4ru.magpie
 import android.Manifest
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.IntentSender
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.SystemClock
 import android.view.WindowManager
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.Alignment
@@ -70,6 +72,18 @@ class MainActivity : ComponentActivity() {
     }
     private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) runCatching { phone.chooseTree(uri) }.onFailure { toast("이 폴더는 쓸 수 없습니다") } }
     private val notices = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    private var allowed: (() -> Unit)? = null
+    private val media = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { allowed?.invoke(); allowed = null }
+    private val insister = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { phone.insisted?.complete(it.resultCode == RESULT_OK) }
+
+    /** Asks to see what an earlier install has saved. */
+    fun allowMedia(then: () -> Unit) {
+        allowed = then
+        media.launch(if (Build.VERSION.SDK_INT < 33) arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE) else arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_AUDIO))
+    }
+
+    fun insist(question: IntentSender) = insister.launch(IntentSenderRequest.Builder(question).build())
 
     fun export(name: String) = saver.launch(name)
     fun import() = opener.launch(arrayOf("*/*"))
@@ -144,6 +158,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshLogins()
+        phone.lib.logins.check()
         if (phone.lib.prefs.lock && locked && asks) { asks = false; unlock { locked = false } }
         phone.lib.resume()
         phone.scope.launch { phone.lib.subs.look() }
@@ -212,12 +227,12 @@ class MainActivity : ComponentActivity() {
                 SettingTitle("목록")
                 ListSettings(phone.lib, shell)
                 SettingTitle("로그인")
-                SettingRow("X", if (loggedIn) "로그인됨" else "로그인", good = loggedIn) { startActivity(WebActivity.login(this@MainActivity)) }
+                SettingRow("X", if (loggedIn) "로그인됨" else "로그인", good = loggedIn) { if (phone.lib.logins.bad("x.com")) phone.lib.logins.renew("x.com") else startActivity(WebActivity.login(this@MainActivity)) }
                 if (loggedIn) SettingRow("X 북마크·좋아요 받기") { shell.dialog = { SavedOnXDialog(phone.lib) { shell.dialog = null; if (phone.lib.asking.isNotEmpty()) onClose() } } }
                 if (loggedIn) SettingRow("X 민감한 콘텐츠 설정") { startActivity(WebActivity.sensitive(this@MainActivity)) }
                 Site.entries.forEach { site ->
                     val on = site in siteLogins
-                    SettingRow(site.label, if (on) "로그인됨" else "로그인", good = on) { startActivity(WebActivity.login(this@MainActivity, site)) }
+                    SettingRow(site.label, if (on) "로그인됨" else "로그인", good = on) { if (phone.lib.logins.bad(site.domain)) phone.lib.logins.renew(site.domain) else startActivity(WebActivity.login(this@MainActivity, site)) }
                 }
                 var site by remember { mutableStateOf("") }
                 SiteField(site, { site = it }, true) {
@@ -225,7 +240,7 @@ class MainActivity : ComponentActivity() {
                     if (host == null) toast("사이트 주소를 확인해 주세요") else startActivity(WebActivity.any(this@MainActivity, host))
                 }
                 // Always there: logins to other sites cannot be told from their cookies.
-                SettingRow("모두 로그아웃", bad = true) { Session.logout { refreshLogins(); toast("로그아웃했습니다") } }
+                SettingRow("모두 로그아웃", bad = true) { Session.logout { refreshLogins(); phone.lib.logins.forget(null); toast("로그아웃했습니다") } }
                 SettingTitle("버전 " + Updater.version(this@MainActivity))
             }
         }

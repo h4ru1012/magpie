@@ -70,6 +70,24 @@ fun ready(files: List<File>, infos: Map<String, Info>, other: Info, want: Want, 
     }
 }
 
+private val FILMS = setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "flv", "ts", "3gp")
+
+/** Whether [name] is that of a picture, film or sound: [kindOf] takes everything it does not know for a film. */
+fun isMedia(name: String) = name.substringAfterLast('.', "").lowercase().let { it in PHOTOS || it in SOUND || it in FILMS }
+
+private val POSTS = listOf<Pair<Regex, (MatchResult) -> String>>(
+    Regex("""Youtube_([\w-]{11})_\d{5}\.\w+""") to { "https://www.youtube.com/watch?v=${it.groupValues[1]}" },
+    Regex("""Twitter_(\d{15,20})_photo\d+\.\w+""") to { "https://x.com/i/status/${it.groupValues[1]}" },
+    Regex("""(\w{1,15})_(\d{15,20})_\d{1,3}\.\w+""") to { "https://x.com/${it.groupValues[1]}/status/${it.groupValues[2]}" },
+    Regex("""Reddit_(\w{4,10})_photo\d+\.\w+""") to { "https://www.reddit.com/comments/${it.groupValues[1]}" },
+)
+
+/** The post a saved file came from, when its name tells. */
+fun postOf(name: String): String? = POSTS.firstNotNullOfOrNull { (r, link) -> r.matchEntire(name)?.let(link) }
+
+/** The same for files that were saved together. */
+fun together(name: String): String = postOf(name) ?: name.substringBeforeLast('.').replace(Regex("""_(\d{5}|photo\d+)$"""), "")
+
 private val SOUND = setOf("m4a", "mp3", "opus", "ogg", "aac", "flac", "wav", "wma", "mka")
 
 fun isSound(file: File) = file.extension.lowercase() in SOUND

@@ -12,7 +12,9 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import com.h4ru.magpie.Convert
 import com.h4ru.magpie.Kind
 import com.h4ru.magpie.Want
+import com.h4ru.magpie.ui.Account
 import com.h4ru.magpie.ui.Action
+import com.h4ru.magpie.ui.Logins
 import com.h4ru.magpie.ui.Got
 import com.h4ru.magpie.ui.Host
 import com.h4ru.magpie.ui.Item
@@ -286,5 +288,44 @@ class LibraryTest {
         val lib = Library(Fake())
         lib.addSaved(listOf("b" to 1L, "C" to 3L, "a" to 2L).map { (n, size) -> Item("https://a.com/$n", Want()).apply { title = n; files = listOf(Kept(n, n, Kind.VIDEO, size)) } })
         assertEquals(listOf("bCa", "aCb", "Cab", "abC"), Sort.entries.map { s -> s.of(lib.items).joinToString("") { it.shown } })
+    }
+
+    @Test fun filesComeBackIntoTheList() {
+        fun kept(name: String, bytes: Long = 1, kind: Kind = Kind.VIDEO) = Kept("new/$name", name, kind, bytes)
+        val host = object : Fake() { override fun exists(file: Kept) = file.at.startsWith("new/") }
+        val lib = Library(host)
+        lib.addSaved(listOf(
+            Item("https://a.com/1", Want()).apply { lost = listOf(Kept("old/a", "강의.mp4", Kind.VIDEO, 7), Kept("old/b", "강의.mp4", Kind.VIDEO, 8)) },
+            Item("https://youtu.be/aqz-KE-bpKQ", Want()),
+        ))
+        val n = lib.adopt(listOf(kept("강의.mp4", 7), kept("Youtube_aqz-KE-bpKQ_00001.mp4"), kept("I_x_00002.jpg", kind = Kind.PHOTO), kept("I_x_00001.jpg", kind = Kind.PHOTO), kept("노래.m4a", kind = Kind.SOUND), kept("혼자.txt", kind = Kind.TEXT)))
+        assertEquals(4, n)
+        assertEquals(listOf("강의.mp4", "Youtube_aqz-KE-bpKQ_00001.mp4", "I_x_00001.jpg,I_x_00002.jpg", "노래.m4a"), lib.items.map { i -> i.files.joinToString(",") { it.name } })
+        assertEquals(listOf(true, true, false, false), lib.items.map { it.linked })
+        assertEquals(listOf(false, false, false, true), lib.items.map { it.sound })
+        val again = Library(host).apply { addSaved(read(lib.items())) }
+        assertEquals(lib.items.map { it.shown to it.files }, again.items.map { it.shown to it.files })
+    }
+
+    @Test fun loginsThatEndAreToldAboutOnce() {
+        val day = 86_400_000L
+        val kept = mutableMapOf<String, String>()
+        var here = listOf(Account("x.com", "X", 30 * day), Account("reddit.com", "Reddit", null))
+        val host = object : Fake() {
+            override fun get(key: String) = kept[key]
+            override fun put(key: String, value: String) { kept[key] = value }
+            override fun logins() = here
+        }
+        val l = Logins(host)
+        l.check(0); assertNull(l.note)
+        l.check(28 * day); assertEquals("X 로그인이 2일 뒤 만료됩니다", l.note?.text)
+        l.hush(); l.check(28 * day); assertNull(l.note)
+        l.failed("https://www.reddit.com/r/a", "Reddit 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요")
+        assertEquals("Reddit에서 다시 로그인하라고 합니다", l.note?.text)
+        l.renew("reddit.com"); l.check(0); assertNull(l.note)
+        here = here.drop(1)
+        val next = Logins(host)
+        next.check(0); assertEquals("X 로그인이 끝났습니다", next.note?.text)
+        next.forget("x.com"); assertNull(next.note)
     }
 }

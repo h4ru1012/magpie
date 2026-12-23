@@ -12,6 +12,8 @@ import android.media.ThumbnailUtils
 import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Size
 import android.widget.MediaController
@@ -36,6 +38,7 @@ import com.h4ru.magpie.ui.Listener
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -241,6 +244,35 @@ class Phone private constructor(private val app: Context) : Host {
 
     override val hides get() = true
 
+    override suspend fun strays(known: List<Kept>): List<Kept> {
+        // Android's own number of a file is the same however it is addressed.
+        fun id(at: String) = Uri.parse(at).let { if (it.authority == MediaStore.AUTHORITY) "media:${it.lastPathSegment}" else at }
+        val have = known.map { id(it.at) }.toSet()
+        return downloads.all().filter { it.bytes > 0 && id(it.at.toString()) !in have && (isMedia(it.name) || it.name.endsWith(".txt")) }.map { Kept(it.at.toString(), it.name, kindOf(it.name), it.bytes) }
+    }
+
+    override fun beforeStrays(then: () -> Unit) { screen?.allowMedia(then) ?: then() }
+
+    /** The answer to [insist]'s question. */
+    var insisted: CompletableDeferred<Boolean>? = null
+
+    /** What an earlier install of the app saved belongs to nobody, and Android asks the user about it. */
+    override suspend fun insist(files: List<Kept>): Boolean {
+        val media = files.map { Uri.parse(it.at) }.filter { it.authority == MediaStore.AUTHORITY }
+        val screen = screen
+        if (Build.VERSION.SDK_INT < 30 || media.isEmpty() || screen == null) return false
+        val answer = CompletableDeferred<Boolean>().also { insisted = it }
+        if (runCatching { screen.insist(MediaStore.createDeleteRequest(app.contentResolver, media).intentSender) }.isFailure) return false
+        return answer.await()
+    }
+
+    override fun logins() = Session.accounts()
+    override fun login(domain: String) {
+        val screen = screen ?: return
+        Session.end(domain)
+        screen.startActivity(Site.entries.firstOrNull { it.domain == domain }?.let { WebActivity.login(screen, it) } ?: WebActivity.login(screen))
+    }
+
     override fun gathered(items: List<Item>) { if (screen?.seen != true) Notices.gathered(this, app, items) else say(Library.gatheredText(items)) }
 
     override fun finished(item: Item) {
@@ -339,19 +371,19 @@ class Phone private constructor(private val app: Context) : Host {
         busy(true)
         val job = scope.launch {
             try {
-                var left = 0
+                val stuck = mutableListOf<Kept>()
                 for (item in all) {
                     for (f in item.files) {
                         if (!exists(f) || (downloads.hidden(f.at) != null) == hide) continue
                         val new = withPath(f) { look(downloads.save(Ready(File(it), f.name, ""), hide).toString()) }
                         // Kept in the list one by one: the next one may fail.
                         lib.change(item) { files = files.map { if (it.at == f.at) new.copy(made = f.made) else it } }
-                        if (!lib.shared(f, item) && !delete(f)) left++
+                        if (!lib.shared(f, item) && !delete(f)) stuck += f
                     }
                     lib.change(item) { want = want.copy(hidden = hide) }
                     item.making = null
                 }
-                say(if (left > 0) "옮겼지만 원래 파일 ${left}개를 지우지 못했습니다" else if (hide) "비공개로 옮겼습니다. 앱을 지우면 이 파일도 사라집니다" else "갤러리로 옮겼습니다")
+                say(if (stuck.isNotEmpty() && !insist(stuck)) "옮겼지만 원래 파일 ${stuck.size}개를 지우지 못했습니다" else if (hide) "비공개로 옮겼습니다. 앱을 지우면 이 파일도 사라집니다" else "갤러리로 옮겼습니다")
             } catch (e: CancellationException) { throw e } catch (e: Exception) { say("옮기지 못했습니다: ${e.message}") } finally {
                 all.forEach { it.making = null }
                 if (lib.idle) busy(false)

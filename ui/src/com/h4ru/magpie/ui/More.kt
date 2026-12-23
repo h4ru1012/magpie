@@ -7,9 +7,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -290,6 +294,40 @@ fun CopiesDialog(lib: Library, onClose: () -> Unit) {
     )
 }
 
+/** Files of the save folder that are not in the list, of which the user takes some into it. */
+@Composable
+private fun StraysDialog(lib: Library, onClose: () -> Unit) {
+    val p = LocalPalette.current
+    var found by remember { mutableStateOf<List<Kept>?>(null) }
+    var on by remember { mutableStateOf(emptySet<Kept>()) }
+    LaunchedEffect(Unit) { lib.strays().let { found = it; on = it.toSet() } }
+    val all = found.orEmpty().filter { it.kind != Kind.TEXT }
+    val n = on.count { it.kind != Kind.TEXT }
+    AlertDialog(
+        onClose, containerColor = p.back,
+        title = { Text("저장 폴더에서 목록 되살리기", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            if (found == null) Text("저장 폴더를 살펴보는 중", color = p.muted, fontSize = 14.sp)
+            else if (all.isEmpty()) Text("목록에 없는 파일이 없습니다", fontSize = 14.sp)
+            else LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                item { Text("목록에 없는 파일이 ${all.size}개 있습니다. 고른 것을 목록에 넣습니다. 파일은 그대로 둡니다.", Modifier.padding(bottom = 8.dp), fontSize = 14.sp) }
+                items(all, key = { it.at }) { f ->
+                    Row(Modifier.fillMaxWidth().clickable { on = if (f in on) on - f else on + f }.padding(vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Icon(Icons.Check, if (f in on) "고름" else "고르지 않음", Modifier.size(18.dp), tint = if (f in on) p.good else p.track)
+                        Text(f.name, Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        Text(sizeText(f.bytes), color = p.muted, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = { if (all.isNotEmpty()) TextButton({ lib.adopt(found.orEmpty().filter(on::contains)).let { lib.host.say("${it}편을 목록에 넣었습니다") }; onClose() }, enabled = n > 0) { Text("${n}개 넣기", fontWeight = FontWeight.Bold) } },
+        dismissButton = {
+            TextButton(onClose) { Text(if (all.isEmpty()) "닫기" else "취소") }
+            if (all.isNotEmpty()) TextButton({ on = if (on.isEmpty()) found.orEmpty().toSet() else emptySet() }) { Text(if (on.isEmpty()) "모두 고르기" else "모두 풀기") }
+        },
+    )
+}
+
 /** Settings, list and subscriptions, without logins and files. */
 fun Library.backup(): String = JSONObject().put("magpie", 1).put("prefs", prefs.backup()).put("items", items()).put("subs", subs.json()).toString(1)
 
@@ -303,7 +341,11 @@ fun Library.restoreBackup(text: String): Int? {
     val new = read(o.optJSONArray("items") ?: JSONArray()).filter { (it.key to it.sound) !in known }
     new.forEach { it.work = null }
     // Another device's files are not here, and Android there gave the same addresses to other files.
-    new.forEach { i -> i.files = i.files.filter { f -> runCatching { host.exists(f) && host.look(f.at).let { it.name == f.name && it.bytes == f.bytes } }.getOrDefault(false) } }
+    new.forEach { i ->
+        val (here, lost) = i.files.partition { f -> runCatching { host.exists(f) && host.look(f.at).let { it.name == f.name && it.bytes == f.bytes } }.getOrDefault(false) }
+        i.files = here
+        i.lost = (i.lost + lost).distinctBy { it.name }
+    }
     addSaved(new)
     return new.size
 }
@@ -319,6 +361,7 @@ fun ListSettings(lib: Library, shell: Shell) {
     SettingRow("받은 통계") { show { StatsDialog(lib.items, it) } }
     if (lib.failed.isNotEmpty()) SettingRow("실패한 것 모두 다시 시도", "${lib.failed.size}개") { lib.retryAll() }
     SettingRow("같은 파일 정리") { show { CopiesDialog(lib, it) } }
+    SettingRow("저장 폴더에서 목록 되살리기") { lib.host.beforeStrays { show { StraysDialog(lib, it) } } }
     SettingRow("백업 만들기", "설정·목록·구독 (로그인과 파일은 빼고)") { lib.host.export("magpie-backup.json") }
     SettingRow("백업 불러오기") { lib.host.import() }
     SettingRow("받은 목록 비우기", "즐겨찾기, 비공개로 받은 것과 파일은 남습니다", enabled = lib.items.any(lib::clears)) { lib.clear() }
