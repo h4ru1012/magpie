@@ -35,7 +35,7 @@ object Photos {
         return Info("Reddit", post.optString("id"), plain(post.optString("title")), post.optString("author"), day, plain(post.optString("selftext")), url)
     }
 
-    private fun plain(html: String) = html.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").trim()
+    internal fun plain(html: String) = html.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").trim()
 
     /** The page on another site that a Reddit post is only a link to, such as an Imgur album. */
     fun linked(pages: List<String>, url: String): String? {

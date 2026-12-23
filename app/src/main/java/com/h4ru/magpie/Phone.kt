@@ -230,6 +230,7 @@ class Phone private constructor(private val app: Context) : Host {
         return Kept(at, name, kind, bytes)
     }
 
+    override fun secret(file: Kept) = downloads.hidden(file.at) != null
     override fun exists(file: Kept) = downloads.exists(Uri.parse(file.at))
     override fun delete(file: Kept): Boolean { downloads.delete(Uri.parse(file.at)); return !exists(file) }
     override fun busy(on: Boolean) = if (on) KeepAliveService.start(app) else KeepAliveService.stop(app)
@@ -334,7 +335,7 @@ class Phone private constructor(private val app: Context) : Host {
                     val new = withPath(f) { look(downloads.save(Ready(File(it), f.name, ""), hide).toString()) }
                     // Kept in the list one by one: the next one may fail.
                     lib.change(item) { files = files.map { if (it.at == f.at) new.copy(made = f.made) else it } }
-                    if (!delete(f)) left++
+                    if (!lib.shared(f, item) && !delete(f)) left++
                 }
                 lib.change(item) { want = want.copy(hidden = hide) }
                 say(if (left > 0) "옮겼지만 원래 파일 ${left}개를 지우지 못했습니다" else if (hide) "비공개로 옮겼습니다. 앱을 지우면 이 파일도 사라집니다" else "갤러리로 옮겼습니다")

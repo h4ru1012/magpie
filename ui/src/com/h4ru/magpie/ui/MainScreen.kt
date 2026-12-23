@@ -222,7 +222,10 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
         if (there) item.files.first().let { f -> add(Action("다른 앱으로 열기", more = true) { host.open(f) }) }
         add(Action("원래 글 보기", more = true) { host.browse(item.url) })
         add(Action("링크 복사", more = true) { host.copy(item.url); host.say("링크를 복사했습니다") })
-        add(Action("목록에서 지우기", more = true) { lib.remove(item) })
+        add(Action("목록에서 지우기", more = true) {
+            if (lib.secret(item)) shell.confirm("비공개로 받은 것입니다", "비공개 파일은 이 목록에서만 열 수 있어 파일을 두고 지울 수 없습니다. 남기려면 먼저 갤러리로 꺼내 주세요.", "파일까지 지우기") { lib.removeWithFiles(item) }
+            else lib.remove(item)
+        })
         if (there) add(Action("파일까지 지우기", more = true, bad = true) {
             shell.confirm("파일까지 지우기", "${item.shown}\n\n파일 ${item.files.size}개를 ${if (host.trash) "휴지통으로 보냅니다." else "이 기기에서 지웁니다. 되돌릴 수 없습니다."}", "지우기") { lib.removeWithFiles(item) }
         })

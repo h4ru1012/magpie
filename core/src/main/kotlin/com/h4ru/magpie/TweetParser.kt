@@ -68,7 +68,7 @@ object TweetParser {
             val videos = used.filter { !isPhoto(it) }.mapNotNull { toVideo(it, height) }.distinctBy { it.mediaId }
             val photos = used.filter(::isPhoto).map { original(it.getString("media_url_https")) }.distinct()
             if (videos.isNotEmpty() || photos.isNotEmpty()) {
-                return ParseResult.Found(firstString(tweet, "screen_name"), firstString(tweet, "full_text"), videos, photos)
+                return ParseResult.Found(firstString(tweet, "screen_name"), words(tweet), videos, photos)
             }
         }
 
@@ -117,10 +117,19 @@ object TweetParser {
         )
     }
 
+    /** X cuts "full_text" of a long post off and keeps the whole of it in a note. Both come escaped for HTML. */
+    private fun words(tweet: JSONObject): String? {
+        var note: String? = null
+        walk(tweet, ::others) { if (note == null) note = it.optJSONObject("note_tweet_results")?.optJSONObject("result")?.optString("text")?.ifEmpty { null } }
+        return (note ?: firstString(tweet, "full_text"))?.let(Photos::plain)
+    }
+
+    private fun others(key: String) = key.startsWith("quoted") || key.startsWith("retweeted")
+
     /** The words of a tweet that is quoted in this one are somebody else's. */
     private fun firstString(o: JSONObject, key: String): String? {
         var hit: String? = null
-        walk(o, { it.startsWith("quoted") || it.startsWith("retweeted") }) { if (hit == null) hit = (it.opt(key) as? String)?.ifEmpty { null } }
+        walk(o, ::others) { if (hit == null) hit = (it.opt(key) as? String)?.ifEmpty { null } }
         return hit
     }
 

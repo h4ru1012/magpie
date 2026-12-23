@@ -84,4 +84,16 @@ class FilesTest {
             assertEquals(whole, finished(dir).map { it.name })
         } finally { dir.deleteRecursively() }
     }
+
+    @Test fun aRecordingIsKeptWhateverItsSound() {
+        val dir = Files.createTempDirectory("magpie").toFile()
+        try {
+            for (works in listOf("aac_adtstoasc", "copy", "aac", "nothing")) {
+                dir.listFiles().orEmpty().forEach { it.delete() }
+                dir.resolve("a_00001.mp4.part").writeText("x")
+                now { mend(dir, false) { args -> if (works == args[args.size - 2] || works == "aac" && "-c:a" in args) { java.io.File(args.last()).writeText("y"); 0 } else 1 } }
+                assertEquals(works, listOf("a_00001.mp4"), finished(dir).map { it.name })
+            }
+        } finally { dir.deleteRecursively() }
+    }
 }

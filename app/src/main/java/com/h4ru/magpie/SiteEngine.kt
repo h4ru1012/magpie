@@ -20,6 +20,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,17 +33,23 @@ class SiteEngine(context: Context) {
     private val gallery = GalleryRunner(app)
     private val setup = Mutex()
     private var ready = false
+    private var running = 0
+
+    /** Counts who uses yt-dlp: an update replaces the files a run still reads from. */
+    private suspend fun <T> using(listener: Listener, block: suspend () -> T): T {
+        setup.withLock { prepareNow(listener); running++ }
+        try { return block() } finally { withContext(NonCancellable) { setup.withLock { running-- } } }
+    }
 
     /** Downloads into a private folder, hands the files to [store], in two parts when one of them is a broadcast, then removes the folder. True when something of the post did not come. */
-    suspend fun download(link: String, want: Want, listener: Listener, store: suspend (List<Ready>) -> Unit): Boolean {
-        prepare(listener)
+    suspend fun download(link: String, want: Want, listener: Listener, store: suspend (List<Ready>) -> Unit): Boolean = using(listener) {
         val url = TweetParser.onX(link)
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (TweetParser.tweetId(url) != null && Session.loggedIn()) {
-            try { return attempt(url, want, false, listener, store) } catch (e: SaveException) { throw e } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
+            try { return@using attempt(url, want, false, listener, store) } catch (e: SaveException) { throw e } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
             delay(Pace.wait(System.currentTimeMillis()))
         }
-        return attempt(url, want, true, listener, store)
+        attempt(url, want, true, listener, store)
     }
 
     private suspend fun attempt(url: String, want: Want, useLogin: Boolean, listener: Listener, store: suspend (List<Ready>) -> Unit, live: Boolean = false): Boolean {
@@ -81,7 +88,7 @@ class SiteEngine(context: Context) {
                         when (val l = Ytdlp.read(line)) {
                             is Ytdlp.Line.About -> infos[l.number] = l.info
                             is Ytdlp.Line.Progress -> {
-                                if (l.total > app.noBackupFilesDir.usableSpace) { tooBig = l.total; quit(id) }
+                                if (l.left > app.noBackupFilesDir.usableSpace) { tooBig = l.total; quit(id) }
                                 report(line, percent, listener)
                             }
                             else -> report(line, percent, listener)
@@ -191,22 +198,23 @@ class SiteEngine(context: Context) {
         }
     }
 
-    suspend fun prepare() = prepare(object : Listener {
+    suspend fun prepare() = setup.withLock { prepareNow(silent) }
+
+    private val silent = object : Listener {
         override fun state(text: String) {}
         override fun title(text: String) {}
         override fun progress(fraction: Float?) {}
-    })
+    }
 
     /** Asks yt-dlp about [url] without downloading. */
-    suspend fun ask(url: String, options: List<String>): String {
-        prepare()
+    suspend fun ask(url: String, options: List<String>): String = using(silent) {
         val id = UUID.randomUUID().toString()
         val cookies = File(app.work, "$id.cookies").apply { parentFile!!.mkdirs() }
         try {
             val request = YoutubeDLRequest(url)
             for ((option, argument) in Ytdlp.pairs(options)) if (argument == null) request.addOption(option) else request.addOption(option, argument)
             writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
-            return try { runInterruptible(Dispatchers.IO) { YoutubeDL.getInstance().execute(request, id, null) }.out } catch (e: YoutubeDLException) { e.message.orEmpty() }
+            try { runInterruptible(Dispatchers.IO) { YoutubeDL.getInstance().execute(request, id, null) }.out } catch (e: YoutubeDLException) { e.message.orEmpty() }
         } finally {
             quit(id)
             cookies.delete()
@@ -224,7 +232,8 @@ class SiteEngine(context: Context) {
         } finally { cookies.delete() }
     }
 
-    private suspend fun prepare(listener: Listener) = setup.withLock {
+    /** Only while [setup] is held. */
+    private suspend fun prepareNow(listener: Listener) {
         withContext(Dispatchers.IO) {
             if (!ready) {
                 listener.state("받기 엔진 준비 중 (처음 한 번만 오래 걸립니다)")
@@ -238,7 +247,7 @@ class SiteEngine(context: Context) {
             }
             // Sites change weekly; yt-dlp's official releases follow them.
             val now = System.currentTimeMillis()
-            if (now - prefs.getLong(CHECKED, 0) > DAY_MS) {
+            if (running == 0 && now - prefs.getLong(CHECKED, 0) > DAY_MS) {
                 listener.state("받기 엔진 업데이트 중")
                 val done = try {
                     if (answers()) { YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._STABLE); true } else false

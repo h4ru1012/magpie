@@ -119,7 +119,7 @@ object Engine {
                     Ytdlp.Line.Extracting -> { listener.state("소리만 꺼내는 중"); listener.progress(null) }
                     is Ytdlp.Line.About -> { infos[l.number] = l.info; return@run false }
                     is Ytdlp.Line.Progress -> {
-                        room(l.total)
+                        room(l)
                         listener.state("받는 중"); listener.progress(l.fraction) }
                     null -> {}
                 }
@@ -250,9 +250,12 @@ object Engine {
     }
 
     /** Better to stop now than at the end. */
-    private fun room(total: Long) {
+    private fun room(p: Ytdlp.Line.Progress) {
+        val total = p.total
         val dir = generateSequence(Settings.saveDir) { it.parentFile }.firstOrNull { it.isDirectory } ?: return
-        if (total > 0 && minOf(dir.usableSpace, Paths.work.usableSpace) < total) throw SaveException("남은 공간이 부족합니다 (${total / 1_000_000}MB 필요)")
+        // On one drive the file is only moved in the end, on another one it needs its whole size there.
+        val apart = runCatching { Files.getFileStore(dir.toPath()) != Files.getFileStore(Paths.work.toPath()) }.getOrDefault(false)
+        if (total > 0 && (Paths.work.usableSpace < p.left || apart && dir.usableSpace < total)) throw SaveException("남은 공간이 부족합니다 (${total / 1_000_000}MB 필요)")
     }
 
     /** All of [files] or none: a copy that broke off must not look like a video. */
@@ -267,10 +270,9 @@ object Engine {
                 val to = if (r.folder.isEmpty()) dir else File(dir, r.folder).apply { mkdirs() }
                 val same = had.firstOrNull { it.isFile && it.length() == f.length() && Updates.sha256(it) == Updates.sha256(f) }
                 if (same != null) { all += same; continue }
-                f.copyTo(part)
+                Files.move(f.toPath(), part.toPath())
                 // Two downloads may finish with the same name at the same moment.
                 synchronized(this) { done += unique(to, r.name).also { Files.move(part.toPath(), it.toPath()); all += it } }
-                f.delete()
             }
             return all
         } catch (e: IOException) {

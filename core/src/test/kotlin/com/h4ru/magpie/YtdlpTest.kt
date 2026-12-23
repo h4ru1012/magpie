@@ -62,4 +62,16 @@ class YtdlpTest {
         assertTrue(!Ytdlp.more("[x] Playlist A: Downloading 3 items of 3"))
         assertTrue(!Ytdlp.more("[download] Downloading item 1 of 20"))
     }
+
+    @Test fun aPageThatIsGoneIsNotTriedAgain() {
+        fun said(what: String) = Ytdlp.explain("ERROR: [a] b: $what (caused by <HTTPError>)", "https://a.com/v")
+        for (code in listOf("404: Not Found", "410: Gone", "403: Forbidden")) assertTrue(code, !Ytdlp.passing(said("Unable to download webpage: HTTP Error $code")))
+        assertTrue(Ytdlp.passing(said("unable to download video data: HTTP Error 403: Forbidden")))
+        assertTrue(Ytdlp.passing(said("Unable to download webpage: HTTP Error 502: Bad Gateway")))
+    }
+
+    @Test fun onlyWhatIsStillToComeNeedsRoom() {
+        val p = Ytdlp.read("[download]  75.0% of 4.00GiB at 1MiB/s") as Ytdlp.Line.Progress
+        assertEquals(1L shl 30, p.left)
+    }
 }

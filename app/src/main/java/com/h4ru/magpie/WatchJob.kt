@@ -18,6 +18,7 @@ class WatchJob : JobService() {
         val phone = Phone.get(this)
         job = phone.scope.launch {
             try {
+                phone.lib.resume()
                 phone.lib.subs.look()
                 while (phone.lib.items.any { it.running }) delay(1000)
             } finally { jobFinished(params, false) }

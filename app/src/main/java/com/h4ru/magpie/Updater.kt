@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -76,10 +77,13 @@ object Updater {
             return
         }
         busy = true
+        val lib = Phone.get(app).lib
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     val apk = updates(app).download(release, File(app.cacheDir, "updates")) { state = "새 버전 받는 중 ${(it * 100).toInt()}%" }
+                    // Installing ends the app, and with it whatever was started in the meantime.
+                    while (!lib.idle) { state = "받는 중인 것이 끝나면 설치합니다"; delay(1000) }
                     state = "설치하는 중"
                     commit(app, apk)
                 }

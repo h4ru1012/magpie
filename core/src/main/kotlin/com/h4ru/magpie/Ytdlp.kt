@@ -66,7 +66,10 @@ object Ytdlp {
         data object Extracting : Line
         data class About(val number: String, val info: Info) : Line
         /** [total] bytes, 0 when unknown. */
-        data class Progress(val fraction: Float, val total: Long = 0) : Line
+        data class Progress(val fraction: Float, val total: Long = 0) : Line {
+            /** Bytes still to come. What is here already has taken its room. */
+            val left get() = (total * (1.0 - fraction)).toLong()
+        }
     }
 
     private val PERCENT = Regex("""\[download]\s+([\d.]+)%(?:\s+of\s+~?\s*([\d.]+)([KMGT]?i?B))?""")
@@ -145,6 +148,9 @@ object Ytdlp {
             // Cut off in the middle of connecting: how blocked sites look, and waiting does not help.
             has("reset by peer", "ConnectionReset", "10054", "Connection was reset", "UNEXPECTED_EOF") ->
                 "연결이 중간에 끊겼습니다. 이 인터넷 회선에서 접속이 차단된 사이트일 수 있습니다"
+            // The page itself. For the video's data a new try gets a new address, which often works.
+            !has("video data") && has("HTTP Error 404", "HTTP Error 410") -> GONE
+            !has("video data") && has("HTTP Error 403") -> "사이트가 거절했습니다. 로그인해야 볼 수 있는 글이거나 접속을 막은 것일 수 있습니다"
             has("Unable to download", "timed out", "resolve", "Connection") -> OFFLINE
             error.isNotEmpty() -> "받지 못했습니다: ${error.take(160)}"
             else -> "받지 못했습니다"

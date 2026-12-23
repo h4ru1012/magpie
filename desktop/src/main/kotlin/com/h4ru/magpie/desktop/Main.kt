@@ -75,13 +75,14 @@ fun main(args: Array<String>) {
     if (Local.shown()) return
     thread(isDaemon = true) { Paths.removeOld(Settings.saveDir); BrowserLogin.removeOld() }
     Desk.lib.restore()
+    Desk.lib.resume()
     application {
         val prefs = Desk.lib.prefs
         var open by remember { mutableStateOf(true) }
         var front by remember { mutableIntStateOf(0) } // bumped to come to the front
         val icon = remember { BitmapPainter(Desk::class.java.getResourceAsStream("/magpie.png")!!.readAllBytes().decodeToImageBitmap()) }
         fun show() { open = true; front++ }
-        fun quit() { Desk.lib.cancelAll(); Updater.onExit(); exitApplication() }
+        fun quit() { Desk.lib.close(); Updater.onExit(); exitApplication() }
         if (prefs.tray && isTraySupported) Tray(icon, tooltip = Paths.appName, onAction = ::show) {
             Item("열기", onClick = ::show)
             Item("끝내기", onClick = ::quit)

@@ -205,7 +205,7 @@ fun CopiesDialog(lib: Library, onClose: () -> Unit) {
     var groups by remember { mutableStateOf<List<List<Kept>>?>(null) }
     LaunchedEffect(Unit) {
         val listed = lib.items.flatMap { it.files }.distinctBy { it.at }
-        groups = withContext(Dispatchers.IO) { listed.filter { it.bytes > 0 && lib.host.exists(it) } }.groupBy { it.bytes }.values.filter { it.size > 1 }
+        groups = withContext(Dispatchers.IO) { listed.filter { it.bytes > 0 && lib.host.exists(it) } }.groupBy { it.bytes to lib.host.secret(it) }.values.filter { it.size > 1 }
             .flatMap { same -> same.groupBy { lib.host.hash(it) }.filterKeys { it != null }.values.filter { it.size > 1 } }
             // The first one stays: the one with the shortest name.
             .map { g -> g.sortedWith(compareBy({ it.name.length }, { it.name })) }
@@ -273,5 +273,5 @@ fun ListSettings(lib: Library, shell: Shell) {
     SettingRow("같은 파일 정리") { show { CopiesDialog(lib, it) } }
     SettingRow("백업 만들기", "설정·목록·구독 (로그인과 파일은 빼고)") { lib.host.export("magpie-backup.json") }
     SettingRow("백업 불러오기") { lib.host.import() }
-    SettingRow("받은 목록 비우기", "즐겨찾기와 파일은 남습니다", enabled = lib.items.any { !it.running && !it.fav && it.making == null }) { lib.clear() }
+    SettingRow("받은 목록 비우기", "즐겨찾기, 비공개로 받은 것과 파일은 남습니다", enabled = lib.items.any(lib::clears)) { lib.clear() }
 }

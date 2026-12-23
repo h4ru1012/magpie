@@ -16,11 +16,13 @@ suspend fun mend(dir: File, sound: Boolean, ffmpeg: suspend (List<String>) -> In
         val name = part.name.removeSuffix(".part")
         val whole = File(dir, if (sound) name.substringBeforeLast('.') + ".m4a" else name)
         val copy = listOf("-c", "copy", "-bsf:a", "aac_adtstoasc")
-        // What m4a cannot hold as it is gets converted.
-        for (how in if (sound) listOf(listOf("-vn") + copy, listOf("-vn", "-c:a", "aac", "-b:a", "192k")) else listOf(copy)) {
-            if (ffmpeg(listOf("-i", part.path) + how + whole.path) == 0) break
-            whole.delete()
+        val aac = listOf("-c:a", "aac", "-b:a", "192k")
+        // The filter is for AAC only and stops at any other sound. What the file cannot hold as it is gets converted.
+        val made = (if (sound) listOf(listOf("-vn") + copy, listOf("-vn") + aac) else listOf(copy, listOf("-c", "copy"), listOf("-c:v", "copy") + aac)).any { how ->
+            (ffmpeg(listOf("-i", part.path) + how + whole.path) == 0 && whole.length() > 0).also { if (!it) whole.delete() }
         }
+        // It cannot be recorded again: rather as it came than not at all.
+        if (!made && !sound) part.renameTo(whole)
     }
 }
 

@@ -106,6 +106,8 @@ interface Host {
 
     fun look(at: String): Kept
     fun exists(file: Kept): Boolean
+    /** Android: kept where only this app can get at it. */
+    fun secret(file: Kept): Boolean = false
     /** The same for files with the same content, null when it cannot be read. */
     suspend fun hash(file: Kept): String?
     /** Whether [delete] only moves to the recycle bin. */
@@ -196,7 +198,10 @@ class Library(val host: Host) {
     fun offer(text: String, ask: Boolean = prefs.ask): Boolean {
         val links = Links.list(text)
         if (links.isEmpty()) return false
-        if (ask || links.size == 1 && Links.isList(links[0])) ask(links) else take(links, prefs.want)
+        // A whole account is never downloaded without asking what of it, whatever came along with it.
+        val (lists, posts) = links.partition(Links::isList)
+        if (posts.isNotEmpty()) { if (ask) ask(posts) else take(posts, prefs.want) }
+        lists.forEach { ask(listOf(it)) }
         return true
     }
 
@@ -267,7 +272,7 @@ class Library(val host: Host) {
                     delay(minutes * 60_000L)
                 }
             } catch (e: CancellationException) {
-                item.error = "받기를 취소했습니다"
+                item.error = if (closing) CUT else "받기를 취소했습니다"
             } catch (e: Exception) {
                 e.printStackTrace()
                 item.error = e.message ?: "받지 못했습니다"
@@ -286,16 +291,29 @@ class Library(val host: Host) {
 
     /** Also removes the files. Those that cannot be removed stay in the list. */
     fun removeWithFiles(item: Item) {
-        val left = item.files.filter { host.exists(it) && !host.delete(it) }
+        // After [CopiesDialog] items may share a file: the other one still needs it.
+        val left = item.files.filter { !shared(it, item) && host.exists(it) && !host.delete(it) }
         if (left.isEmpty()) return remove(item)
         item.files = left
         save()
         host.say("지우지 못한 파일이 있습니다")
     }
 
-    @Synchronized fun clear() { list.removeAll { !it.running && !it.fav && it.making == null }; save() }
+    /** Whether an item other than [item] has [file] too. */
+    fun shared(file: Kept, item: Item) = items.any { i -> i !== item && i.files.any { it.at == file.at } }
 
-    fun cancelAll() = items.forEach { it.job?.cancel(); it.makingJob?.cancel() }
+    /** Files that can be reached through this list only. */
+    fun secret(item: Item) = item.files.any { host.secret(it) && host.exists(it) }
+
+    /** What [clear] takes away. */
+    fun clears(i: Item) = !i.running && !i.fav && i.making == null && i.files.none(host::secret)
+
+    @Synchronized fun clear() { list.removeAll(::clears); save() }
+
+    private var closing = false
+
+    /** The app ends: what subscriptions were downloading goes on the next time, see [resume]. */
+    fun close() { closing = true; items.forEach { it.job?.cancel(); it.makingJob?.cancel() } }
 
     @Synchronized fun change(item: Item, change: Item.() -> Unit) { item.change(); save() }
 

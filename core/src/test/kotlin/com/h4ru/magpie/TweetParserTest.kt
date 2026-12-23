@@ -78,4 +78,11 @@ class TweetParserTest {
         assertEquals("https://x.com/a/status/123/video/2", TweetParser.onX("https://www.vxtwitter.com/a/status/123/video/2"))
         for (same in listOf("https://x.com/a/status/123", "https://mobile.twitter.com/a/status/123", "https://fxtwitter.com/a", "https://youtu.be/a")) assertEquals(same, TweetParser.onX(same))
     }
+
+    @Test fun aLongTweetComesWholeAndUnescaped() {
+        val quoted = """"quoted_status_result":{"result":{"rest_id":"2","note_tweet":{"note_tweet_results":{"result":{"text":"other"}}}}}"""
+        fun t(note: String) = """{"rest_id":"1",$quoted,"media":[${media("10", "1")}],$note"legacy":{"full_text":"Q&amp;A &lt;3 lo…"}}"""
+        assertEquals("Q&A <3 lo…", (TweetParser.parse(byId(t("")), "1") as ParseResult.Found).text)
+        assertEquals("Q&A long", (TweetParser.parse(byId(t(""""note_tweet":{"note_tweet_results":{"result":{"text":"Q&amp;A long"}}},""")), "1") as ParseResult.Found).text)
+    }
 }

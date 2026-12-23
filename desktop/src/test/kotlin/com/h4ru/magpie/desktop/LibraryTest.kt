@@ -160,4 +160,48 @@ class LibraryTest {
         click(); assertEquals(2, clicks)
         scene.close()
     }
+
+    @Test fun anAccountAmongLinksIsAskedAbout() {
+        val lib = Library(Fake())
+        assertTrue(lib.offer("https://a.com/1\nhttps://x.com/NASA\nhttps://www.youtube.com/@NASA"))
+        assertEquals(listOf("https://a.com/1"), lib.items.map { it.url })
+        assertEquals(listOf("https://x.com/NASA"), lib.asking); lib.asked()
+        assertEquals(listOf("https://www.youtube.com/@NASA"), lib.asking)
+    }
+
+    @Test fun aSharedFileStaysUntilTheLastItemGoes() {
+        val gone = mutableListOf<String>()
+        val host = object : Fake() { override fun delete(file: Kept): Boolean { gone += file.at; return true } }
+        val lib = Library(host)
+        val (a, b) = listOf("1", "2").map { Item("https://a.com/$it", Want()).apply { files = listOf(host.file("same")) } }
+        lib.addSaved(listOf(a, b))
+        lib.removeWithFiles(a); assertTrue(gone.isEmpty())
+        lib.removeWithFiles(b); assertEquals(listOf("same"), gone)
+    }
+
+    @Test fun secretFilesStayInTheList() {
+        val host = object : Fake() { override fun secret(file: Kept) = file.at == "secret" }
+        val lib = Library(host)
+        lib.addSaved(listOf("secret", "open").map { Item("https://a.com/$it", Want()).apply { files = listOf(host.file(it)) } })
+        lib.clear()
+        assertEquals(listOf("https://a.com/secret"), lib.items.map { it.url })
+    }
+
+    @Test fun whatASubscriptionWasGettingGoesOnTheNextTime() {
+        var text = ""
+        val host = object : Fake() {
+            override fun writeHistory(t: String) { text = t }
+            override suspend fun download(item: Item, listener: Listener): Got { CompletableDeferred<Unit>().await(); error("") }
+        }
+        val lib = Library(host)
+        lib.add(listOf("https://a.com/1"), Want(), auto = true)
+        lib.add(listOf("https://a.com/2"), Want())
+        Thread.sleep(100)
+        lib.close()
+        wait { lib.items.none { it.running } }
+        val next = Library(object : Fake() { override fun readHistory() = text })
+        next.restore(); next.resume()
+        wait { next.items.none { it.running } }
+        assertEquals(listOf(null, "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요"), next.items.sortedBy { it.url }.map { it.error })
+    }
 }
