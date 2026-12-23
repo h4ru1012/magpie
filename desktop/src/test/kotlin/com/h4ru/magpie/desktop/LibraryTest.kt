@@ -20,6 +20,7 @@ import com.h4ru.magpie.ui.Kept
 import com.h4ru.magpie.ui.Library
 import com.h4ru.magpie.ui.Listener
 import com.h4ru.magpie.ui.MagpieTheme
+import com.h4ru.magpie.ui.Sort
 import com.h4ru.magpie.ui.Making
 import com.h4ru.magpie.ui.UpdateBanner
 import com.h4ru.magpie.ui.convert
@@ -74,7 +75,7 @@ class LibraryTest {
         override suspend fun picture(file: Kept, size: Int): ImageBitmap? = null
         override suspend fun picture(file: File, size: Int): ImageBitmap? = null
         @Composable override fun Player(file: Kept, modifier: Modifier) {}
-        override fun actions(item: Item) = emptyList<Action>()
+        override fun actions(items: List<Item>) = emptyList<Action>()
         fun file(name: String) = Kept(name, name, Kind.VIDEO, 1).also { kept[name] = it }
     }
 
@@ -175,8 +176,8 @@ class LibraryTest {
         val lib = Library(host)
         val (a, b) = listOf("1", "2").map { Item("https://a.com/$it", Want()).apply { files = listOf(host.file("same")) } }
         lib.addSaved(listOf(a, b))
-        lib.removeWithFiles(a); assertTrue(gone.isEmpty())
-        lib.removeWithFiles(b); assertEquals(listOf("same"), gone)
+        lib.removeWithFiles(listOf(a)); wait { lib.items == listOf(b) }; assertTrue(gone.isEmpty())
+        lib.removeWithFiles(listOf(b)); wait { lib.items.isEmpty() }; assertEquals(listOf("same"), gone)
     }
 
     @Test fun secretFilesStayInTheList() {
@@ -263,5 +264,27 @@ class LibraryTest {
         host.go.complete(Unit)
         wait { lib.idle }
         assertEquals(listOf(1, 4, 3, 2).map { "https://a.com/$it" }, host.order)
+    }
+
+    @Test fun subscriptionsAreToldAboutOnce() = runBlocking {
+        val told = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val host = object : Fake() {
+            override suspend fun ask(url: String, options: List<String>) = """{"title":"$url","entries":[{"_type":"url","url":"$url/1","title":"cat"},{"_type":"url","url":"$url/2","title":"dog"},{"_type":"url","url":"$url/3","title":"bird"},{"_type":"url","url":"$url/0"}]}"""
+            override fun finished(item: Item) { told += item.url }
+            override fun gathered(items: List<Item>) { told += Library.gatheredText(items) }
+        }
+        val lib = Library(host)
+        lib.subs.read("""[{"url":"https://a.com/l","seen":["${com.h4ru.magpie.Links.key("https://a.com/l/0")}"]},{"url":"https://b.com/l","sieve":{"without":"dog"},"seen":["${com.h4ru.magpie.Links.key("https://b.com/l/0")}"]}]""")
+        lib.subs.look()
+        wait { told.isNotEmpty() }
+        delay(300)
+        assertEquals(listOf("구독 2개에서 새로 5편을 받았습니다"), told)
+        assertTrue(lib.items.none { it.url == "https://b.com/l/2" })
+    }
+
+    @Test fun theListCanBeSorted() {
+        val lib = Library(Fake())
+        lib.addSaved(listOf("b" to 1L, "C" to 3L, "a" to 2L).map { (n, size) -> Item("https://a.com/$n", Want()).apply { title = n; files = listOf(Kept(n, n, Kind.VIDEO, size)) } })
+        assertEquals(listOf("bCa", "aCb", "Cab", "abC"), Sort.entries.map { s -> s.of(lib.items).joinToString("") { it.shown } })
     }
 }

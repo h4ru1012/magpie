@@ -17,9 +17,11 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -66,6 +68,8 @@ class Item(val url: String, want: Want) {
     var added = 0L
     /** From a subscription: nobody may be there to try again. */
     var auto = false
+    /** The name of that subscription. */
+    var sub: String? = null
     /** Stopped by the user, to go on later. */
     var paused by mutableStateOf(false)
     /** The folder its pieces are in, while there are some; see [Host.pieces]. */
@@ -124,6 +128,8 @@ interface Host {
     fun secret(file: Kept): Boolean = false
     /** The same for files with the same content, null when it cannot be read. */
     suspend fun hash(file: Kept): String?
+    /** Whether [Want.hidden] means anything here. */
+    val hides: Boolean get() = false
     /** Whether [delete] only moves to the recycle bin. */
     val trash: Boolean get() = false
     /** False when it is still there. */
@@ -131,6 +137,8 @@ interface Host {
     /** Called when the first download starts and when the last one ends. */
     fun busy(on: Boolean) {}
     fun finished(item: Item) {}
+    /** The same for what subscriptions brought, when there is more than one. */
+    fun gathered(items: List<Item>) = say(Library.gatheredText(items))
     fun say(text: String)
 
     fun open(file: Kept)
@@ -145,8 +153,20 @@ interface Host {
     /** For a file that is not saved yet. */
     suspend fun picture(file: File, size: Int): ImageBitmap?
     @Composable fun Player(file: Kept, modifier: Modifier)
-    /** Actions only this system has, the first of them being the one shown at once. */
-    fun actions(item: Item): List<Action>
+    /** Actions only this system has, for one or for several, the first of them being the one shown at once. */
+    fun actions(items: List<Item>): List<Action>
+}
+
+enum class Sort(val label: String) {
+    NEW("최신순"), OLD("오래된 순"), SIZE("큰 것부터"), NAME("이름순");
+
+    /** [items] come with the newest first. What is being downloaded stays on top. */
+    fun of(items: List<Item>): List<Item> = when (this) {
+        NEW -> items
+        OLD -> items.asReversed()
+        SIZE -> items.sortedByDescending { i -> i.files.sumOf { it.bytes } }
+        NAME -> items.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.shown })
+    }.let { all -> if (this == NEW) all else all.sortedByDescending { it.running } }
 }
 
 /** Values kept between runs that the screen follows. */
@@ -166,6 +186,7 @@ class Prefs(private val host: Host) {
     var parallel by number("parallel", 3)
     var retry by flag("retry", true)
     var grid by flag("grid")
+    var sort by Value("sort", Sort::name, Sort.entries.firstOrNull { it.name == host.get("sort") } ?: Sort.NEW)
     /** Desktop: download links as soon as they are copied. */
     var clip by flag("clip")
     /** Desktop: closing the window leaves the app in the tray. */
@@ -177,11 +198,12 @@ class Prefs(private val host: Host) {
     /** Android: ask for the fingerprint. */
     var lock by flag("lock")
 
-    fun backup(): JSONObject = JSONObject().put("want", want.json()).put("ask", ask).put("parallel", parallel).put("retry", retry).put("grid", grid).put("clip", clip).put("wifi", wifi)
+    fun backup(): JSONObject = JSONObject().put("want", want.json()).put("ask", ask).put("parallel", parallel).put("retry", retry).put("grid", grid).put("sort", sort.name).put("clip", clip).put("wifi", wifi)
 
     fun restore(o: JSONObject) {
         o.optJSONObject("want")?.let { want = Want.of(it) }
         ask = o.optBoolean("ask", ask); parallel = o.optInt("parallel", parallel).coerceIn(1, 5); retry = o.optBoolean("retry", retry)
+        sort = Sort.entries.firstOrNull { it.name == o.optString("sort") } ?: sort
         grid = o.optBoolean("grid", grid); clip = o.optBoolean("clip", clip); wifi = o.optBoolean("wifi", wifi)
     }
 }
@@ -230,7 +252,7 @@ class Library(val host: Host) {
         items.any { it.key == key && it.sound == want.sound && !it.want.cut && !want.cut && !it.running && !it.paused && it.error == null && !it.partial && it.files.any(host::exists) }
     }
 
-    @Synchronized fun add(links: List<String>, want: Want, auto: Boolean = false) = links.asReversed().forEach { link ->
+    @Synchronized fun add(links: List<String>, want: Want, auto: Boolean = false, sub: String? = null) = links.asReversed().forEach { link ->
         val key = Links.key(link)
         val old = items.firstOrNull { it.key == key && it.sound == want.sound && it.want.from == want.from && it.want.to == want.to && (it.running || it.paused || it.error != null || it.partial) }
         if (old?.running == true) return@forEach
@@ -238,12 +260,28 @@ class Library(val host: Host) {
         if (old != null) { list.remove(old); if (!want.continues(old.want)) drop(old); old.want = want }
         val item = old ?: Item(link, want).apply { added = System.currentTimeMillis() }
         item.auto = auto
+        item.sub = sub
         list.add(0, item)
         start(item)
     }
 
     /** Starts again what subscriptions were downloading when the app was ended. */
     fun resume() = items.filter { it.auto && it.error == CUT }.forEach(::start)
+
+    /** What did not come and was not stopped by the user. */
+    val failed get() = items.filter { !it.running && it.making == null && it.error != null && it.error != STOPPED }
+    /** The oldest first, as they were asked for. */
+    fun retryAll() = failed.asReversed().forEach(::start)
+
+    private val fresh = mutableListOf<Item>()
+
+    /** Tells about all that subscriptions brought at once, when the last of it is there. */
+    @Synchronized fun tell() {
+        if (fresh.isEmpty() || subs.looking || items.any { it.auto && it.running }) return
+        val all = fresh.toList()
+        fresh.clear()
+        if (all.size == 1) host.finished(all[0]) else host.gathered(all)
+    }
 
     @Synchronized fun start(item: Item) {
         if (item.running) return
@@ -289,7 +327,7 @@ class Library(val host: Host) {
                     delay(minutes * 60_000L)
                 }
             } catch (e: CancellationException) {
-                item.error = if (closing) CUT else if (item.paused) null else "받기를 취소했습니다"
+                item.error = if (closing) CUT else if (item.paused) null else STOPPED
             } catch (e: Exception) {
                 e.printStackTrace()
                 item.error = e.message ?: "받지 못했습니다"
@@ -301,7 +339,8 @@ class Library(val host: Host) {
                 item.left = item.work?.takeIf { broken }?.let(host::pieces) ?: 0
                 if (item.left == 0L) drop(item)
                 save()
-                host.finished(item)
+                if (item.auto && !item.paused && item.error != STOPPED) { synchronized(this@Library) { fresh += item }; if (!closing) tell() }
+                else if (!item.paused) host.finished(item)
                 if (idle) host.busy(false)
             }
         }
@@ -320,13 +359,16 @@ class Library(val host: Host) {
     @Synchronized fun remove(item: Item) { drop(item); list.remove(item); save() }
 
     /** Also removes the files. Those that cannot be removed stay in the list. */
-    fun removeWithFiles(item: Item) {
+    fun removeWithFiles(items: List<Item>) = host.scope.launch {
+        val left = withContext(Dispatchers.IO) { items.flatMap(::delete) }
+        if (left.isNotEmpty()) host.say("지우지 못한 파일이 있습니다")
+    }
+
+    private fun delete(item: Item): List<Kept> {
         // After [CopiesDialog] items may share a file: the other one still needs it.
         val left = item.files.filter { !shared(it, item) && host.exists(it) && !host.delete(it) }
-        if (left.isEmpty()) return remove(item)
-        item.files = left
-        save()
-        host.say("지우지 못한 파일이 있습니다")
+        if (left.isEmpty()) remove(item) else { item.files = left; save() }
+        return left
     }
 
     /** Whether an item other than [item] has [file] too. */
@@ -355,7 +397,7 @@ class Library(val host: Host) {
         // Read again only when the app was closed in the middle.
         .put("error", if (i.running) CUT else i.error)
         .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added).put("auto", i.auto)
-        .put("paused", i.paused).put("work", i.work).put("tried", i.tried)
+        .put("paused", i.paused).put("work", i.work).put("tried", i.tried).put("sub", i.sub)
         .put("files", JSONArray(i.files.map(Kept::json)))
 
     fun restore() {
@@ -390,6 +432,7 @@ class Library(val host: Host) {
             paused = o.optBoolean("paused") && error == null
             work = s("work")?.takeIf(FOLDER::matches)
             tried = o.optLong("tried")
+            sub = s("sub")
             tags = strings(o.optJSONArray("tags"))
             files = o.optJSONArray("files")?.let { a -> (0 until a.length()).mapNotNull { file(a.opt(it)) } }.orEmpty()
         }
@@ -406,6 +449,13 @@ class Library(val host: Host) {
     companion object {
         const val PARTIAL = "일부는 받지 못했습니다"
         fun cutText(most: Int) = "앞의 ${most}개까지만 받았습니다. 더 있을 수 있습니다"
+        fun gatheredText(items: List<Item>): String {
+            val (bad, good) = items.partition { it.error != null }
+            val from = items.map { it.sub ?: it.site }.distinct().size
+            return if (good.isEmpty()) "구독 ${from}개에서 ${bad.size}편을 받지 못했습니다"
+            else "구독 ${from}개에서 새로 ${good.size}편을 받았습니다" + if (bad.isEmpty()) "" else ". ${bad.size}편은 받지 못했습니다"
+        }
+        private const val STOPPED = "받기를 취소했습니다"
         private const val CUT = "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요"
         private val RETRY = listOf(1, 5, 20)
         private const val KEPT = 14 * 86_400_000L

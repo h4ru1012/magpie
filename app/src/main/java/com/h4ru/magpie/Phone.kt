@@ -239,6 +239,10 @@ class Phone private constructor(private val app: Context) : Host {
     override fun delete(file: Kept): Boolean { downloads.delete(Uri.parse(file.at)); return !exists(file) }
     override fun busy(on: Boolean) = if (on) KeepAliveService.start(app) else KeepAliveService.stop(app)
 
+    override val hides get() = true
+
+    override fun gathered(items: List<Item>) { if (screen?.seen != true) Notices.gathered(this, app, items) else say(Library.gatheredText(items)) }
+
     override fun finished(item: Item) {
         if (screen?.seen != true) Notices.done(this, app, item)
         else if (item.error == null) say("${item.media.size}개를 저장했습니다" + if (item.partial) ". ${Library.PARTIAL}" else if (item.most > 0) ". ${Library.cutText(item.most)}" else "") else say(item.error!!)
@@ -318,36 +322,42 @@ class Phone private constructor(private val app: Context) : Host {
         }
     }, modifier, onRelease = { it.stopPlayback() })
 
-    override fun actions(item: Item): List<Action> {
-        val inside = item.files.any { downloads.hidden(it.at) != null }
+    override fun actions(items: List<Item>): List<Action> {
+        val inside = items.all { i -> i.files.any { downloads.hidden(it.at) != null } }
         return listOf(
-            Action("공유") { item.files.filter(::exists).let { if (it.isEmpty()) say("파일을 옮겼거나 지웠습니다") else show(sharing(it)) } },
-            Action(if (inside) "갤러리로 꺼내기" else "비공개로 옮기기", more = true) { move(item, !inside) },
+            // All the addresses go to the other app in one message, which Android limits.
+            Action("공유") { items.flatMap { it.files }.filter(::exists).let { if (it.isEmpty()) say("파일을 옮겼거나 지웠습니다") else if (it.size > 200) say("한 번에 200개까지 공유할 수 있습니다") else show(sharing(it)) } },
+            Action(if (inside) "갤러리로 꺼내기" else "비공개로 옮기기", more = true) { move(items, !inside) },
         )
     }
 
     /** Copies first and deletes after that, so that nothing gets lost in between. */
-    private fun move(item: Item, hide: Boolean) {
-        if (item.making != null) return
-        item.making = "옮기는 중"
+    private fun move(items: List<Item>, hide: Boolean) {
+        val all = items.filter { it.making == null && !it.running }
+        if (all.isEmpty()) return
+        all.forEach { it.making = "옮기는 중" }
         busy(true)
-        item.makingJob = scope.launch {
+        val job = scope.launch {
             try {
                 var left = 0
-                for (f in item.files) {
-                    if (!exists(f) || (downloads.hidden(f.at) != null) == hide) continue
-                    val new = withPath(f) { look(downloads.save(Ready(File(it), f.name, ""), hide).toString()) }
-                    // Kept in the list one by one: the next one may fail.
-                    lib.change(item) { files = files.map { if (it.at == f.at) new.copy(made = f.made) else it } }
-                    if (!lib.shared(f, item) && !delete(f)) left++
+                for (item in all) {
+                    for (f in item.files) {
+                        if (!exists(f) || (downloads.hidden(f.at) != null) == hide) continue
+                        val new = withPath(f) { look(downloads.save(Ready(File(it), f.name, ""), hide).toString()) }
+                        // Kept in the list one by one: the next one may fail.
+                        lib.change(item) { files = files.map { if (it.at == f.at) new.copy(made = f.made) else it } }
+                        if (!lib.shared(f, item) && !delete(f)) left++
+                    }
+                    lib.change(item) { want = want.copy(hidden = hide) }
+                    item.making = null
                 }
-                lib.change(item) { want = want.copy(hidden = hide) }
                 say(if (left > 0) "옮겼지만 원래 파일 ${left}개를 지우지 못했습니다" else if (hide) "비공개로 옮겼습니다. 앱을 지우면 이 파일도 사라집니다" else "갤러리로 옮겼습니다")
             } catch (e: CancellationException) { throw e } catch (e: Exception) { say("옮기지 못했습니다: ${e.message}") } finally {
-                item.making = null
+                all.forEach { it.making = null }
                 if (lib.idle) busy(false)
             }
         }
+        all.forEach { it.makingJob = job }
     }
 
     fun plan() = WatchJob.plan(app, lib.subs.all.isNotEmpty(), lib.prefs.wifi)

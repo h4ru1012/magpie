@@ -113,7 +113,8 @@ object Desk : Host {
     override suspend fun picture(file: File, size: Int): ImageBitmap? = Thumbs.of(file, size)
     @Composable override fun Player(file: Kept, modifier: Modifier) = VideoPlayer(File(file.at), modifier)
 
-    override fun actions(item: Item) = listOf(Action("폴더") { File(item.files.first().at).parentFile?.let(::open) })
+    /** Only when all are in one folder. */
+    override fun actions(items: List<Item>) = items.map { File(it.files.first().at).parentFile }.distinct().singleOrNull()?.let { dir -> listOf(Action("폴더") { open(dir) }) }.orEmpty()
 
     /** What the clipboard held last. Links copied in this app are not news. */
     @Volatile private var last: String? = null

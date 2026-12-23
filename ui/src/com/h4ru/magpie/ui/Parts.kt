@@ -4,6 +4,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -182,13 +183,15 @@ class Action(val label: String, val more: Boolean = false, val bad: Boolean = fa
 fun DownloadRow(
     title: String, url: String, detail: String, status: Status, progress: Float?, picture: ImageBitmap?,
     onOpen: (() -> Unit)?, onCancel: () -> Unit, onRetry: () -> Unit, actions: List<Action>,
+    /** Whether it is among those the user picks, null when nothing is being picked. */
+    marked: Boolean?, onMark: () -> Unit,
 ) {
     val p = LocalPalette.current
     var open by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().animateContentSize().clickable { open = !open }.padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxWidth().background(if (marked == true) p.field else Color.Transparent).animateContentSize().combinedClickable(onLongClickLabel = "여러 개 고르기", onLongClick = onMark) { if (marked != null) onMark() else open = !open }.padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(44.dp).clip(CircleShape).background(p.field).then(if (onOpen != null) Modifier.clickable(onClickLabel = "열기", onClick = onOpen) else Modifier),
+                Modifier.size(44.dp).clip(CircleShape).background(p.field).then(if (onOpen != null && marked == null) Modifier.clickable(onClickLabel = "열기", onClick = onOpen) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
                 if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -204,7 +207,8 @@ fun DownloadRow(
             }
             Spacer(Modifier.width(8.dp))
             Box(Modifier.size(40.dp), Alignment.Center) {
-                when (status) {
+                if (marked != null) Icon(Icons.Check, if (marked) "고름" else "고르지 않음", Modifier.size(20.dp), tint = if (marked) p.good else p.track)
+                else when (status) {
                     Status.Busy -> IconButton(onCancel) {
                         if (progress != null) CircularProgressIndicator({ progress }, Modifier.size(30.dp), p.text, 2.5.dp, p.track, StrokeCap.Round)
                         else CircularProgressIndicator(Modifier.size(30.dp), p.text, 2.5.dp, p.track, StrokeCap.Round)
@@ -216,7 +220,7 @@ fun DownloadRow(
                 }
             }
         }
-        if (open && actions.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 46.dp, bottom = 8.dp)) {
+        if (open && marked == null && actions.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 46.dp, bottom = 8.dp)) {
             actions.filter { !it.more }.forEach { a -> TextButton(a.run, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(a.label, fontSize = 13.sp) } }
             val rest = actions.filter { it.more }
             if (rest.isNotEmpty()) Box {

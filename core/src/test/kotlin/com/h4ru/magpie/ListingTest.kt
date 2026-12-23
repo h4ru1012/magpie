@@ -34,4 +34,13 @@ class ListingTest {
         assertEquals(listOf("ccccccccccc"), l.unseen(listOf("youtube:aaaaaaaaaaa", "youtube:ddddddddddd"), 2).map { it.title })
         assertEquals(listOf("ccccccccccc"), l.entries.filter { it.waits }.map { it.title })
     }
+
+    @Test fun aSieveLeavesOut() {
+        fun e(title: String, seconds: Int = 0, url: String = "https://www.youtube.com/watch?v=a") = Listing.Entry(url, title, seconds)
+        assertTrue(Sieve().takes(e("x")))
+        val s = Sieve(only = "까치, Bird", without = "광고", shorts = false, least = 60)
+        assertTrue(s.takes(e("새끼 까치", 100)) && s.takes(e("a bird")))
+        assertTrue(!s.takes(e("고양이")) && !s.takes(e("까치 광고")) && !s.takes(e("까치", 59)) && !s.takes(e("까치", 0, "https://www.youtube.com/shorts/a")))
+        assertEquals(s, Sieve.of(s.json()))
+    }
 }

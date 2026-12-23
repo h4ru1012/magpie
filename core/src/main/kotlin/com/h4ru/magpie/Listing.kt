@@ -3,6 +3,20 @@ package com.h4ru.magpie
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Which of an account's new posts are wanted. [only] and [without] are words with commas between them. */
+data class Sieve(val only: String = "", val without: String = "", val shorts: Boolean = true, /** Seconds. */ val least: Int = 0) {
+    fun takes(e: Listing.Entry): Boolean {
+        fun has(words: String) = words(words).any { e.title.contains(it, true) }
+        return (words(only).isEmpty() || has(only)) && !has(without) && (shorts || "/shorts/" !in e.url) && (e.seconds == 0 || e.seconds >= least)
+    }
+
+    private fun words(text: String) = text.split(',').map(String::trim).filter(String::isNotEmpty)
+
+    fun json(): JSONObject = JSONObject().put("only", only).put("without", without).put("shorts", shorts).put("least", least)
+
+    companion object { fun of(o: JSONObject) = Sieve(o.optString("only"), o.optString("without"), o.optBoolean("shorts", true), o.optInt("least")) }
+}
+
 /** What is behind a link, told before anything is downloaded. */
 class Listing(val title: String, /** Empty for a single post. */ val entries: List<Entry>, /** Roughly how many bytes each height takes, tallest first. */ val sizes: Map<Int, Long>, val sound: Long, val seconds: Int, /** The limit it was asked with counts files and not posts. */ private val byFile: Boolean = false) {
     /** [group]: an account's page has several lists. [waits]: a broadcast that is on air or has not begun. */

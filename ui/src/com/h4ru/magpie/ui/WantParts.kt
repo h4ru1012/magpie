@@ -35,6 +35,7 @@ import com.h4ru.magpie.Links
 import com.h4ru.magpie.Listing
 import com.h4ru.magpie.TweetParser
 import com.h4ru.magpie.Naming
+import com.h4ru.magpie.Sieve
 import com.h4ru.magpie.Want
 import kotlinx.coroutines.CancellationException
 
@@ -114,6 +115,8 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
         } catch (e: CancellationException) { throw e } catch (e: Exception) { why = e.message } finally { looking = false }
     }
     fun start() { if (can) onStart(if (entries.isEmpty()) url?.let(::listOf) ?: links else entries.map { it.url }.filter { it in chosen }, if (cutting) want.copy(from = a, to = b) else want) }
+    var find by remember { mutableStateOf("") }
+    val shown = Sieve(only = find).let { s -> entries.filter(s::takes) }
     fun size(h: Int?) = listing?.size(h)?.let { " · 약 ${sizeText(it)}" }.orEmpty()
 
     AlertDialog(
@@ -146,12 +149,13 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
                         }
                         Text(if (wrong) "3:20 처럼 적고, 끝은 처음보다 뒤여야 합니다" else "예: 3:20 ~ 5:00" + (listing?.seconds?.takeIf { it > 0 }?.let { " (전체 ${Want.clock(it)})" }.orEmpty()), Modifier.padding(start = 20.dp, top = 6.dp), color = if (wrong) p.bad else p.muted, fontSize = 12.sp)
                     }
+                    if (entries.size > 8) Field(find, { find = it }, "제목으로 거르기", Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp), 44, ImeAction.Done)
                     if (entries.any { !Links.isList(it.url) }) Row(Modifier.padding(start = 20.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${entries.size}개 가운데 ${chosen.size}개", Modifier.weight(1f), color = p.muted, fontSize = 13.sp)
-                        TextButton({ chosen = if (chosen.isEmpty()) entries.map { it.url }.filterNot { Links.isList(it) || lib.has(it, want) }.toSet() else emptySet() }) { Text(if (chosen.isEmpty()) "안 받은 것 모두" else "모두 풀기") }
+                        TextButton({ chosen = if (chosen.isEmpty()) shown.map { it.url }.filterNot { Links.isList(it) || lib.has(it, want) }.toSet() else emptySet() }) { Text(if (chosen.isEmpty()) "안 받은 것 모두" else "모두 풀기") }
                     }
                 }
-                items(entries, key = { it.url }) { e ->
+                items(shown, key = { it.url }) { e ->
                     val on = e.url in chosen
                     // A channel's playlists: what is in one is chosen after it is opened, or its first videos would all come.
                     val inner = Links.isList(e.url)

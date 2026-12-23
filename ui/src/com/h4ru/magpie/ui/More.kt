@@ -13,6 +13,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -27,10 +28,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.h4ru.magpie.DownloadException
+import com.h4ru.magpie.Folders
 import com.h4ru.magpie.Gallery
 import com.h4ru.magpie.Kind
 import com.h4ru.magpie.Links
 import com.h4ru.magpie.Listing
+import com.h4ru.magpie.Naming
+import com.h4ru.magpie.Sieve
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.Ytdlp
 import kotlinx.coroutines.CancellationException
@@ -57,7 +61,9 @@ private suspend fun Library.gallery(url: String, most: Int): Listing {
 }
 
 /** An account or playlist whose new posts are downloaded by themselves. */
-class Sub(val url: String, var want: Want) {
+class Sub(val url: String, want: Want) {
+    var want by mutableStateOf(want)
+    var sieve by mutableStateOf(Sieve())
     var title by mutableStateOf(url)
     /** Empty until the first look, after which only what is new counts. */
     var seen: List<String> = emptyList()
@@ -75,7 +81,7 @@ class Subs(private val lib: Library) {
 
     init { read(lib.host.get(KEY)) }
 
-    fun json() = JSONArray(all.map { s -> JSONObject().put("url", s.url).put("title", s.title).put("want", s.want.json()).put("seen", JSONArray(s.seen)).put("looked", s.looked).put("error", s.error) })
+    fun json() = JSONArray(all.map { s -> JSONObject().put("url", s.url).put("title", s.title).put("want", s.want.json()).put("seen", JSONArray(s.seen)).put("looked", s.looked).put("error", s.error).put("sieve", s.sieve.json()) })
 
     @Synchronized fun read(text: String?) {
         val a = text?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return
@@ -86,6 +92,7 @@ class Subs(private val lib: Library) {
                 title = o.optString("title", url)
                 seen = o.optJSONArray("seen")?.let { s -> (0 until s.length()).map(s::optString) }.orEmpty()
                 looked = o.optLong("looked")
+                o.optJSONObject("sieve")?.let { sieve = Sieve.of(it) }
                 error = o.optString("error").ifEmpty { null }
             }
         }
@@ -120,16 +127,16 @@ class Subs(private val lib: Library) {
                     val waited = lib.items.filter { !it.running && Ytdlp.waiting(it.error.orEmpty()) }.map { it.key }.toSet()
                     val seen = s.seen.toSet() - waited
                     // The first look only learns what is old.
-                    val new = if (s.seen.isEmpty()) emptyList() else found.unseen(seen, most).filter { !it.waits && !Links.isList(it.url) }
+                    val new = if (s.seen.isEmpty()) emptyList() else found.unseen(seen, most).filter { !it.waits && !Links.isList(it.url) && s.sieve.takes(it) }
                     val keys = found.entries.filter { !it.waits }.map { Links.key(it.url) }
                     s.seen = (keys + seen).distinct().take(keys.size + 500).ifEmpty { listOf("-") }
                     s.error = null
-                    lib.add(new.map { it.url }.filterNot { lib.has(it, s.want) }, s.want, auto = true)
+                    lib.add(new.map { it.url }.filterNot { lib.has(it, s.want) }, s.want, auto = true, sub = s.title)
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { s.error = e.message ?: "$e" }
                 s.looked = System.currentTimeMillis()
                 save()
             }
-        } finally { looking = false }
+        } finally { looking = false; lib.tell() }
     }
 
     companion object {
@@ -143,6 +150,8 @@ fun SubsDialog(lib: Library, onClose: () -> Unit) {
     val p = LocalPalette.current
     var url by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf<Sub?>(null) }
+    open?.let { return SubDialog(lib, it) { open = null } }
     fun add() { Links.first(url).let { l -> if (l == null) wrong = true else { lib.subs.add(l); url = ""; wrong = false } } }
     AlertDialog(
         onClose, containerColor = p.back,
@@ -157,10 +166,11 @@ fun SubsDialog(lib: Library, onClose: () -> Unit) {
                 if (wrong) Text("링크를 찾지 못했습니다", color = p.bad, fontSize = 12.sp)
                 lib.subs.all.forEach { s ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).clickable(onClickLabel = "설정") { open = s }) {
                             Text(s.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(s.error ?: if (s.looked == 0L) "처음 살펴보는 중" else ago(s.looked) + " 살펴봄", color = if (s.error != null) p.bad else p.muted, fontSize = 12.sp, maxLines = 3)
                         }
+                        TextButton({ open = s }) { Text("설정") }
                         TextButton({ lib.subs.remove(s) }) { Text("빼기", color = p.bad) }
                     }
                 }
@@ -168,6 +178,42 @@ fun SubsDialog(lib: Library, onClose: () -> Unit) {
         },
         confirmButton = { TextButton(onClose) { Text("닫기", fontWeight = FontWeight.Bold) } },
         dismissButton = { if (lib.subs.all.isNotEmpty()) TextButton({ lib.host.scope.launch { lib.subs.look(lib.subs.all) } }, enabled = !lib.subs.looking) { Text(if (lib.subs.looking) "살펴보는 중" else "지금 살펴보기") } },
+    )
+}
+
+/** What to download of one subscription, and how. */
+@Composable
+private fun SubDialog(lib: Library, s: Sub, onClose: () -> Unit) {
+    val p = LocalPalette.current
+    val want = s.want
+    val sieve = s.sieve
+    // However it is closed.
+    DisposableEffect(s) { onDispose { lib.subs.save() } }
+    AlertDialog(
+        onClose, containerColor = p.back,
+        title = { Text(s.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                SettingChoice("종류", want.sound, listOf(false, true), { if (it) "소리만" else "영상·사진" }) { s.want = want.copy(sound = it) }
+                if (!want.sound) {
+                    SettingChoice("화질", want.height, Want.HEIGHTS, Want::heightLabel) { s.want = want.copy(height = it) }
+                    SettingSwitch("자막 넣기", "한국어·영어", want.subs) { s.want = want.copy(subs = !want.subs) }
+                }
+                SettingSwitch("글 내용도 저장", "텍스트 파일", want.text) { s.want = want.copy(text = !want.text) }
+                if (lib.host.hides) SettingSwitch("비공개로 받기", "갤러리에 보이지 않습니다", want.hidden) { s.want = want.copy(hidden = !want.hidden) }
+                SettingChoice("파일 이름", want.naming, Naming.entries, { it.label }, { it.example }) { s.want = want.copy(naming = it) }
+                SettingChoice("폴더 나누기", want.folders, Folders.entries, { it.label }) { s.want = want.copy(folders = it) }
+                SettingTitle("거르기")
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), Arrangement.spacedBy(8.dp)) {
+                    Field(sieve.only, { s.sieve = sieve.copy(only = it) }, "제목에 이 말이 있는 것만", Modifier.fillMaxWidth(), 44, ImeAction.Next)
+                    Field(sieve.without, { s.sieve = sieve.copy(without = it) }, "제목에 이 말이 있으면 빼기", Modifier.fillMaxWidth(), 44, ImeAction.Done)
+                    Text("여러 낱말은 쉼표로 나눕니다", Modifier.padding(start = 4.dp), color = p.muted, fontSize = 12.sp)
+                }
+                if ("youtube.com" in s.url) SettingSwitch("쇼츠도 받기", "끄면 쇼츠는 건너뜁니다", sieve.shorts) { s.sieve = sieve.copy(shorts = !sieve.shorts) }
+                SettingChoice("짧은 영상 빼기", sieve.least, listOf(0, 60, 180, 600), { if (it == 0) "빼지 않음" else "${it / 60}분 미만" }) { s.sieve = sieve.copy(least = it) }
+            }
+        },
+        confirmButton = { TextButton(onClose) { Text("확인", fontWeight = FontWeight.Bold) } },
     )
 }
 
@@ -271,6 +317,7 @@ fun ListSettings(lib: Library, shell: Shell) {
     fun show(d: @Composable (() -> Unit) -> Unit) { shell.dialog = { d { shell.dialog = null } } }
     SettingRow("구독", if (lib.subs.all.isEmpty()) "새로 올라오면 저절로 받기" else "${lib.subs.all.size}개") { show { SubsDialog(lib, it) } }
     SettingRow("받은 통계") { show { StatsDialog(lib.items, it) } }
+    if (lib.failed.isNotEmpty()) SettingRow("실패한 것 모두 다시 시도", "${lib.failed.size}개") { lib.retryAll() }
     SettingRow("같은 파일 정리") { show { CopiesDialog(lib, it) } }
     SettingRow("백업 만들기", "설정·목록·구독 (로그인과 파일은 빼고)") { lib.host.export("magpie-backup.json") }
     SettingRow("백업 불러오기") { lib.host.import() }
