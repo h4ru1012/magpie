@@ -13,6 +13,7 @@ import com.h4ru.magpie.Want
 import com.h4ru.magpie.Ytdlp
 import com.h4ru.magpie.kindOf
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -65,6 +66,14 @@ class Item(val url: String, want: Want) {
     var added = 0L
     /** From a subscription: nobody may be there to try again. */
     var auto = false
+    /** Stopped by the user, to go on later. */
+    var paused by mutableStateOf(false)
+    /** The folder its pieces are in, while there are some; see [Host.pieces]. */
+    var work: String? = null
+    /** Bytes of those pieces. */
+    var left by mutableStateOf(0L)
+    /** When it was last started. */
+    var tried = 0L
     var stop by mutableStateOf<(() -> Unit)?>(null)
     var choice by mutableStateOf<Choice?>(null)
     var job: Job? = null
@@ -97,6 +106,11 @@ interface Host {
 
     /** Exit code and output. */
     suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String>
+    /** Bytes in the folder [Item.work], where [download] keeps what it has until all is there. */
+    fun pieces(work: String): Long = 0
+    fun forget(work: String) {}
+    /** Removes what earlier runs left, except the folders in [keep]. */
+    fun tidy(keep: Set<String>) {}
     /** A new folder that nobody else uses. */
     fun workDir(): File
     /** Gives programs a real file for [file]. */
@@ -213,15 +227,15 @@ class Library(val host: Host) {
     }
 
     fun has(link: String, want: Want = prefs.want): Boolean = Links.key(link).let { key ->
-        items.any { it.key == key && it.sound == want.sound && !it.want.cut && !want.cut && !it.running && it.error == null && !it.partial && it.files.any(host::exists) }
+        items.any { it.key == key && it.sound == want.sound && !it.want.cut && !want.cut && !it.running && !it.paused && it.error == null && !it.partial && it.files.any(host::exists) }
     }
 
     @Synchronized fun add(links: List<String>, want: Want, auto: Boolean = false) = links.asReversed().forEach { link ->
         val key = Links.key(link)
-        val old = items.firstOrNull { it.key == key && it.sound == want.sound && it.want.from == want.from && it.want.to == want.to && (it.running || it.error != null || it.partial) }
+        val old = items.firstOrNull { it.key == key && it.sound == want.sound && it.want.from == want.from && it.want.to == want.to && (it.running || it.paused || it.error != null || it.partial) }
         if (old?.running == true) return@forEach
         // A try that failed goes on where it was.
-        if (old != null) { list.remove(old); old.want = want }
+        if (old != null) { list.remove(old); if (!want.continues(old.want)) drop(old); old.want = want }
         val item = old ?: Item(link, want).apply { added = System.currentTimeMillis() }
         item.auto = auto
         list.add(0, item)
@@ -234,6 +248,9 @@ class Library(val host: Host) {
     @Synchronized fun start(item: Item) {
         if (item.running) return
         item.error = null
+        item.paused = false
+        item.tried = System.currentTimeMillis()
+        if (item.work == null) item.work = UUID.randomUUID().toString()
         item.most = 0
         item.state = "차례 기다리는 중"
         item.running = true
@@ -257,7 +274,7 @@ class Library(val host: Host) {
             try {
                 var tries = 0
                 while (true) try {
-                    val got = slots.use { host.download(item, listener) }
+                    val got = slots.use(item) { host.download(item, listener) }
                     // Not from the start of the download: something may have been made in the meantime.
                     change(item) {
                         files = if (got.partial) (files + got.files).distinctBy { it.at } else got.files + files.filter { it.made }
@@ -272,7 +289,7 @@ class Library(val host: Host) {
                     delay(minutes * 60_000L)
                 }
             } catch (e: CancellationException) {
-                item.error = if (closing) CUT else "받기를 취소했습니다"
+                item.error = if (closing) CUT else if (item.paused) null else "받기를 취소했습니다"
             } catch (e: Exception) {
                 e.printStackTrace()
                 item.error = e.message ?: "받지 못했습니다"
@@ -280,6 +297,9 @@ class Library(val host: Host) {
                 item.running = false
                 item.progress = null
                 item.stop = null
+                val broken = item.paused || item.error.let { it != null && !Ytdlp.full(it) }
+                item.left = item.work?.takeIf { broken }?.let(host::pieces) ?: 0
+                if (item.left == 0L) drop(item)
                 save()
                 host.finished(item)
                 if (idle) host.busy(false)
@@ -287,7 +307,17 @@ class Library(val host: Host) {
         }
     }
 
-    @Synchronized fun remove(item: Item) { list.remove(item); save() }
+    /** Stops [item] so that it can go on later where it was. */
+    @Synchronized fun pause(item: Item) { if (item.running) { item.paused = true; item.job?.cancel() } }
+
+    /** The how manyth in the queue [item] is, 0 when it is not waiting. */
+    fun place(item: Item) = slots.place(item)
+    fun move(item: Item, front: Boolean) = slots.move(item, front)
+
+    /** Removes what is there of a download that did not end. */
+    private fun drop(item: Item) { item.work?.let(host::forget); item.work = null; item.left = 0 }
+
+    @Synchronized fun remove(item: Item) { drop(item); list.remove(item); save() }
 
     /** Also removes the files. Those that cannot be removed stay in the list. */
     fun removeWithFiles(item: Item) {
@@ -308,7 +338,7 @@ class Library(val host: Host) {
     /** What [clear] takes away. */
     fun clears(i: Item) = !i.running && !i.fav && i.making == null && i.files.none(host::secret)
 
-    @Synchronized fun clear() { list.removeAll(::clears); save() }
+    @Synchronized fun clear() { items.filter(::clears).forEach { drop(it); list.remove(it) }; save() }
 
     private var closing = false
 
@@ -325,11 +355,20 @@ class Library(val host: Host) {
         // Read again only when the app was closed in the middle.
         .put("error", if (i.running) CUT else i.error)
         .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added).put("auto", i.auto)
+        .put("paused", i.paused).put("work", i.work).put("tried", i.tried)
         .put("files", JSONArray(i.files.map(Kept::json)))
 
     fun restore() {
+        load()
+        host.tidy(items.mapNotNull { it.work }.toSet())
+    }
+
+    private fun load() {
         val all = host.readHistory()?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return
         list.addAll(read(all))
+        // Forgotten by the user: it takes up room.
+        for (i in list) if (!i.paused && System.currentTimeMillis() - i.tried > KEPT) drop(i)
+        for (i in list) { i.left = i.work?.let(host::pieces) ?: 0; if (i.left == 0L) i.work = null }
     }
 
     /** Puts [more] below what is there. */
@@ -348,6 +387,9 @@ class Library(val host: Host) {
             fav = o.optBoolean("fav")
             added = o.optLong("added")
             auto = o.optBoolean("auto")
+            paused = o.optBoolean("paused") && error == null
+            work = s("work")?.takeIf(FOLDER::matches)
+            tried = o.optLong("tried")
             tags = strings(o.optJSONArray("tags"))
             files = o.optJSONArray("files")?.let { a -> (0 until a.length()).mapNotNull { file(a.opt(it)) } }.orEmpty()
         }
@@ -366,6 +408,9 @@ class Library(val host: Host) {
         fun cutText(most: Int) = "앞의 ${most}개까지만 받았습니다. 더 있을 수 있습니다"
         private const val CUT = "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요"
         private val RETRY = listOf(1, 5, 20)
+        private const val KEPT = 14 * 86_400_000L
+        /** Nothing else may come from a file: the folder gets deleted. */
+        private val FOLDER = Regex("[0-9a-f-]{36}")
     }
 }
 

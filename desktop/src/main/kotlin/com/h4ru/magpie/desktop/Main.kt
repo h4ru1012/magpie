@@ -73,7 +73,7 @@ fun main(args: Array<String>) {
         return println(kotlinx.coroutines.runBlocking { BrowserLogin.login(login) })
     }
     if (Local.shown()) return
-    thread(isDaemon = true) { Paths.removeOld(Settings.saveDir); BrowserLogin.removeOld() }
+    thread(isDaemon = true) { BrowserLogin.removeOld() }
     Desk.lib.restore()
     Desk.lib.resume()
     application {

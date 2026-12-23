@@ -42,9 +42,6 @@ class Downloads(private val context: Context) {
     fun name(tweetId: String, author: String?, index: Int): String =
         listOf(author ?: "x", tweetId, "${index + 1}").joinToString("_").replace(Regex("[^A-Za-z0-9_-]"), "_") + ".mp4"
 
-    suspend fun save(name: String, place: Place, video: Video, onProgress: (Float) -> Unit): Uri =
-        store(name, "video/mp4", place) { fetch(video.url, it, onProgress) }
-
     suspend fun savePhoto(name: String, place: Place, url: String): Uri {
         val type = photoType(url)
         return store(name.removeSuffix(".mp4") + ".$type", if (type == "jpg") "image/jpeg" else "image/$type", place) { fetch(url, it) {} }
@@ -52,8 +49,13 @@ class Downloads(private val context: Context) {
 
     fun photoType(url: String) = url.substringAfter("format=", "jpg").substringBefore('&')
 
-    /** Into a file of the app, to be looked at before it is saved. */
-    suspend fun fetch(url: String, to: File, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) { FileOutputStream(to).use { fetch(url, it, onProgress) } }
+    /** Into a file of the app. Goes on with what an earlier try left there. */
+    suspend fun fetch(url: String, to: File, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
+        if (to.isFile) return@withContext
+        val part = File(to.path + ".part")
+        FileOutputStream(part, true).use { fetch(url, it, onProgress) }
+        if (!part.renameTo(to)) throw IOException(to.name)
+    }
 
     suspend fun save(ready: Ready, hidden: Boolean): Uri =
         store(ready.name, mime(ready.name) ?: "application/octet-stream", Place(ready.folder, hidden)) { out -> ready.file.inputStream().use { it.copyTo(out, 256 * 1024) } }
@@ -160,7 +162,7 @@ class Downloads(private val context: Context) {
     }
 
     private suspend fun fetch(url: String, out: FileOutputStream, onProgress: (Float) -> Unit) {
-        var done = 0L
+        var done = out.channel.size()
         var total = -1L
         var failures = 0
         while (total < 0 || done < total) {
@@ -175,9 +177,10 @@ class Downloads(private val context: Context) {
                     CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
                     if (done > 0) c.setRequestProperty("Range", "bytes=$done-")
                     val code = c.responseCode
+                    if (code == 416 && done > 0) { done = 0; out.channel.truncate(0); throw IOException("HTTP 416") } // what is here is not a part of it
                     if (code in 400..499 && code != 408 && code != 429) throw ExtractException("서버가 거절했습니다 ($code)")
                     when (code) {
-                        206 -> Unit
+                        206 -> c.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull()?.let { total = it }
                         200 -> { done = 0; out.channel.truncate(0); total = c.contentLengthLong }
                         else -> throw IOException("HTTP $code")
                     }

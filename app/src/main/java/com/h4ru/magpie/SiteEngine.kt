@@ -41,23 +41,25 @@ class SiteEngine(context: Context) {
         try { return block() } finally { withContext(NonCancellable) { setup.withLock { running-- } } }
     }
 
-    /** Downloads into a private folder, hands the files to [store], in two parts when one of them is a broadcast, then removes the folder. True when something of the post did not come. */
-    suspend fun download(link: String, want: Want, listener: Listener, store: suspend (List<Ready>) -> Unit): Boolean = using(listener) {
+    /** Downloads into [folder], which the caller removes or keeps for the next try, and hands the files to [store], in two parts when one of them is a broadcast. True when something of the post did not come. */
+    suspend fun download(link: String, want: Want, listener: Listener, folder: File, store: suspend (List<Ready>) -> Unit): Boolean = using(listener) {
         val url = TweetParser.onX(link)
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (TweetParser.tweetId(url) != null && Session.loggedIn()) {
-            try { return@using attempt(url, want, false, listener, store) } catch (e: SaveException) { throw e } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
+            try { return@using attempt(url, want, false, listener, folder, store) } catch (e: SaveException) { throw e } catch (_: ExtractException) { currentCoroutineContext().ensureActive() }
             delay(Pace.wait(System.currentTimeMillis()))
         }
-        attempt(url, want, true, listener, store)
+        attempt(url, want, true, listener, folder, store)
     }
 
-    private suspend fun attempt(url: String, want: Want, useLogin: Boolean, listener: Listener, store: suspend (List<Ready>) -> Unit, live: Boolean = false): Boolean {
+    private suspend fun attempt(url: String, want: Want, useLogin: Boolean, listener: Listener, folder: File, store: suspend (List<Ready>) -> Unit, live: Boolean = false): Boolean {
         val sound = want.sound
         listener.state(if (sound) "소리 찾는 중" else "사진·영상 찾는 중")
-        val id = UUID.randomUUID().toString()
-        val work = File(app.work, id)
+        // A recording cannot go on where it was.
+        val work = if (live) File(app.work, UUID.randomUUID().toString()) else folder
+        val id = work.name
         work.mkdirs()
+        quit(id) // of an app that was ended
         val cookies = File(app.work, "$id.cookies")
         try {
             val request = YoutubeDLRequest(url)
@@ -117,9 +119,9 @@ class SiteEngine(context: Context) {
             if (skipped && want.live) {
                 // The other videos of a list are saved first: the recording may take hours.
                 val here = whole(work, sound)
-                if (here.isEmpty()) return attempt(url, want, useLogin, listener, store, live = true)
+                if (here.isEmpty()) return attempt(url, want, useLogin, listener, folder, store, live = true)
                 keep(here)
-                return try { attempt(url, want, useLogin, listener, store, live = true) || error != null } catch (e: ExtractException) {
+                return try { attempt(url, want, useLogin, listener, folder, store, live = true) || error != null } catch (e: ExtractException) {
                     Log.w("Magpie", "recording: ${e.message}")
                     true
                 }
@@ -132,7 +134,7 @@ class SiteEngine(context: Context) {
             }
             if (live && finished(work).isNotEmpty()) error = null
             // The video is worth more than its subtitles.
-            error?.let { if (want.subs && Ytdlp.extrasFailed(it)) return attempt(url, want.copy(subs = false), useLogin, listener, store) }
+            error?.let { if (want.subs && Ytdlp.extrasFailed(it)) return attempt(url, want.copy(subs = false), useLogin, listener, folder, store) }
 
             val photos = Photos.find(pages.all, url)
             val ok = error == null || photos.isNotEmpty() && Ytdlp.noVideo(error)
@@ -162,8 +164,9 @@ class SiteEngine(context: Context) {
                 val said = try {
                     val (code, said) = gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path, want.rate) + (linked ?: url)) {
                         Gallery.read(it, linked ?: url)?.let { i -> here = i }
-                        if (it.startsWith(work.path) && about == null) here?.let { i -> infos[File(it.trim()).name] = i }
-                        if (it.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
+                        val at = Gallery.saved(it)
+                        if (at.startsWith(work.path) && about == null) here?.let { i -> infos[File(at).name] = i }
+                        if (at.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
                     }
                     partial = Gallery.partial(code, ok, count)
                     if (count >= Gallery.MOST) listener.cut(Gallery.MOST)
@@ -182,7 +185,7 @@ class SiteEngine(context: Context) {
             return partial
         } finally {
             quit(id)
-            work.deleteRecursively()
+            if (live) work.deleteRecursively()
             cookies.delete()
         }
     }

@@ -114,6 +114,9 @@ object Ytdlp {
     /** Whether a failure told with [message] may be gone in a few minutes. */
     fun passing(message: String) = PASSING.any { it in message }
 
+    /** Whether it failed for want of room where downloads are made: what is there has to go. */
+    fun full(message: String) = message.startsWith("남은 공간이 부족")
+
     private const val GONE = "삭제됐거나 볼 수 없는 영상입니다"
     private const val OFFLINE = "사이트에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요"
 

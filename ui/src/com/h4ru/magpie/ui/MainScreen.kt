@@ -153,7 +153,7 @@ private fun SearchBar(lib: Library, shell: Shell) {
     }
 }
 
-private fun status(item: Item) = if (item.running) Status.Busy else if (item.error != null) Status.Failed else Status.Done
+private fun status(item: Item) = if (item.running) Status.Busy else if (item.paused) Status.Paused else if (item.error != null) Status.Failed else Status.Done
 
 @Composable
 private fun picture(lib: Library, item: Item, size: Int): ImageBitmap? {
@@ -186,9 +186,11 @@ private fun Tiles(lib: Library, shell: Shell, items: List<Item>, modifier: Modif
 private fun ItemRow(lib: Library, shell: Shell, item: Item) {
     val status = status(item)
     val there = remember(item.files, shell.viewing) { item.files.any(lib.host::exists) }
+    val kept = if (item.left > 0) " · ${sizeText(item.left)} 받아 둠" else ""
     val detail = when (status) {
-        Status.Busy -> item.state + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
-        Status.Failed -> item.error.orEmpty()
+        Status.Busy -> item.state + lib.place(item).let { if (it > 0) " (${it}번째)" else "" } + item.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+        Status.Paused -> "잠시 멈춤$kept"
+        Status.Failed -> item.error.orEmpty() + kept
         Status.Done -> item.making ?: if (item.files.isEmpty()) "이 기기에는 파일이 없습니다" else if (!there) "파일을 옮겼거나 지웠습니다" else listOfNotNull(
             "★".takeIf { item.fav }, "소리".takeIf { item.sound }, Library.PARTIAL.takeIf { item.partial }, Library.cutText(item.most).takeIf { item.most > 0 }, "${item.media.size}개".takeIf { item.media.size > 1 },
             sizeText(item.files.sumOf { it.bytes }), item.tags.joinToString(" ") { "#$it" }.ifEmpty { null },
@@ -205,11 +207,16 @@ private fun ItemRow(lib: Library, shell: Shell, item: Item) {
 
 private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean): List<Action> {
     val host = lib.host
-    if (item.running) return listOfNotNull(item.stop?.let { Action("멈추고 저장", run = it) })
+    if (item.running) return buildList {
+        // What is on air cannot be gone on with later.
+        item.stop.let { stop -> if (stop != null) add(Action("멈추고 저장", run = stop)) else if (item.choice == null) add(Action("잠시 멈추기") { lib.pause(item) }) }
+        if (lib.place(item) > 1) add(Action("먼저 받기") { lib.move(item, true) })
+        if (lib.place(item) > 0) add(Action("나중에 받기") { lib.move(item, false) })
+    }
     item.making?.let { return listOf(Action("변환 멈추기") { item.makingJob?.cancel() }) }
     return buildList {
-        if (item.error != null || item.partial) add(Action(if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { lib.start(item) })
-        if (item.error == null && !item.partial && !there) add(Action("다시 받기") { lib.start(item) })
+        if (item.error != null || item.partial) add(Action(if (item.left > 0) "이어받기" else if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { lib.start(item) })
+        if (item.error == null && !item.partial && !there) add(Action(if (item.paused) "이어받기" else "다시 받기") { lib.start(item) })
         if (there) add(Action("열기") { view(lib, shell, item) })
         if (there) addAll(host.actions(item))
         add(Action(if (item.fav) "즐겨찾기 풀기" else "즐겨찾기", more = true) { lib.change(item) { fav = !fav } })

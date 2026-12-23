@@ -52,11 +52,6 @@ import kotlinx.coroutines.withContext
  */
 class Phone private constructor(private val app: Context) : Host {
     override val scope = MainScope()
-    init {
-        // Left over from a killed run. Up to 0.7.0 it was in the cache.
-        app.work.deleteRecursively()
-        for (n in listOf("work", "pick", "make")) File(app.cacheDir, n).deleteRecursively()
-    }
     private val settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val downloads = Downloads(app)
     private val sites = SiteEngine(app)
@@ -139,12 +134,17 @@ class Phone private constructor(private val app: Context) : Host {
         val count = found.videos.size + found.photos.size
         fun name(i: Int) = info.fileName(downloads.name(id, found.author, i), want.naming, i + 1)
 
-        if (want.pick && count > 1 && item.files.isEmpty()) return picked(id, found, listener, want, info, ::name)
+        if (want.pick && count > 1 && item.files.isEmpty()) return picked(id, found, listener, want, info, folder(item), ::name)
         // Files of a tweet are saved one after the other, always in the same order: go on after those from the last try.
         val files = item.files.filter { !it.made && it.kind != Kind.TEXT }.takeWhile(::exists).take(count).toMutableList()
         for (i in files.size until count) {
             listener.state(if (count == 1) "받는 중" else "받는 중 ${i + 1}/$count")
-            val uri = found.videos.getOrNull(i)?.let { v -> downloads.save(name(i), place, v) { listener.progress((i + it) / count) } }
+            val uri = found.videos.getOrNull(i)?.let { v ->
+                // By way of a file here, which the next try can go on with.
+                val file = File(folder(item), "$i.mp4")
+                downloads.fetch(v.url, file) { listener.progress((i + it) / count) }
+                downloads.save(Ready(file, name(i), folder), want.hidden).also { file.delete() }
+            }
                 ?: downloads.savePhoto(name(i), place, found.photos[i - found.videos.size])
             files += look(uri.toString())
             listener.kept(files.last())
@@ -158,37 +158,34 @@ class Phone private constructor(private val app: Context) : Host {
         try { return look(downloads.save(Ready(file, name.substringBeforeLast('.') + ".txt", folder), hidden).toString()) } finally { file.delete() }
     }
 
-    private suspend fun picked(id: String, found: ParseResult.Found, listener: Listener, want: Want, info: Info, name: (Int) -> String): Got {
-        val dir = File(app.work, "pick/${UUID.randomUUID()}").apply { mkdirs() }
+    private suspend fun picked(id: String, found: ParseResult.Found, listener: Listener, want: Want, info: Info, dir: File, name: (Int) -> String): Got {
+        val count = found.videos.size + found.photos.size
+        val all = (0 until count).map { i ->
+            listener.state("받는 중 ${i + 1}/$count")
+            val url = found.videos.getOrNull(i)?.url ?: found.photos[i - found.videos.size]
+            val file = File(dir, "${id}_%05d.".format(i + 1) + if (i < found.videos.size) "mp4" else downloads.photoType(url))
+            downloads.fetch(url, file) { listener.progress((i + it) / count) }
+            file
+        }
+        listener.progress(null)
+        val chosen = listener.choose(all)
+        listener.state("저장하는 중")
+        val folder = info.folder(want.folders)
+        // All or none, as in [site].
+        val files = mutableListOf<Kept>()
+        var saved = false
         try {
-            val count = found.videos.size + found.photos.size
-            val all = (0 until count).map { i ->
-                listener.state("받는 중 ${i + 1}/$count")
-                val url = found.videos.getOrNull(i)?.url ?: found.photos[i - found.videos.size]
-                val file = File(dir, "${id}_%05d.".format(i + 1) + if (i < found.videos.size) "mp4" else downloads.photoType(url))
-                downloads.fetch(url, file) { listener.progress((i + it) / count) }
-                file
-            }
-            listener.progress(null)
-            val chosen = listener.choose(all)
-            listener.state("저장하는 중")
-            val folder = info.folder(want.folders)
-            // All or none, as in [site].
-            val files = mutableListOf<Kept>()
-            var saved = false
-            try {
-                chosen.forEach { f -> files += look(downloads.save(Ready(f, name(all.indexOf(f)).substringBeforeLast('.') + "." + f.extension, folder), want.hidden).toString()) }
-                if (want.text) files += texts(info, name(0), folder, want.hidden)
-                saved = true
-            } finally { if (!saved) files.forEach { downloads.delete(Uri.parse(it.at)) } }
-            return Got(files, false)
-        } finally { dir.deleteRecursively() }
+            chosen.forEach { f -> files += look(downloads.save(Ready(f, name(all.indexOf(f)).substringBeforeLast('.') + "." + f.extension, folder), want.hidden).toString()) }
+            if (want.text) files += texts(info, name(0), folder, want.hidden)
+            saved = true
+        } finally { if (!saved) files.forEach { downloads.delete(Uri.parse(it.at)) } }
+        return Got(files, false)
     }
 
     private suspend fun site(item: Item, listener: Listener): Got {
         val had = item.files.filter { !it.made }
         var got = emptyList<Kept>()
-        val partial = sites.download(item.url, item.want, listener) { files ->
+        val partial = sites.download(item.url, item.want, listener, folder(item)) { files ->
             // All or none, so that trying again does not save some of them twice.
             val all = mutableListOf<Kept>()
             val new = mutableListOf<Uri>()
@@ -207,6 +204,13 @@ class Phone private constructor(private val app: Context) : Host {
     override suspend fun askGallery(url: String, options: List<String>): String = sites.askGallery(url, options)
     override suspend fun hash(file: Kept): String? = downloads.hash(Uri.parse(file.at))
     override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String> { sites.prepare(); return Ffmpeg.run(app, args, line) }
+    private fun folder(item: Item) = File(app.work, item.work!!).apply { mkdirs() }
+    override fun pieces(work: String) = File(app.work, work).walk().filter { it.isFile }.sumOf { it.length() }
+    override fun forget(work: String) { File(app.work, work).deleteRecursively() }
+    override fun tidy(keep: Set<String>) {
+        app.work.listFiles().orEmpty().filter { it.name !in keep }.forEach { it.deleteRecursively() }
+        for (n in listOf("work", "pick", "make")) File(app.cacheDir, n).deleteRecursively() // where it was before 0.7
+    }
     override fun workDir() = File(app.work, "make/${UUID.randomUUID()}").apply { mkdirs() }
 
     override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T {

@@ -204,4 +204,64 @@ class LibraryTest {
         wait { next.items.none { it.running } }
         assertEquals(listOf(null, "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요"), next.items.sortedBy { it.url }.map { it.error })
     }
+
+    /** Has pieces of what did not end, as the real ones do. */
+    private open class Pieces : Fake() {
+        val there = mutableMapOf<String, Long>()
+        var go = CompletableDeferred<Unit>()
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+        override fun pieces(work: String) = there[work] ?: 0
+        override fun forget(work: String) { there.remove(work) }
+        override suspend fun download(item: Item, listener: Listener): Got { order += item.url; there[item.work!!] = 5; go.await(); return super.download(item, listener) }
+    }
+
+    @Test fun aPausedDownloadGoesOnInItsFolder() {
+        val host = Pieces()
+        val lib = Library(host)
+        lib.add(listOf("https://a.com/1"), Want())
+        val item = lib.items.single()
+        wait { host.there.isNotEmpty() }
+        val work = item.work
+        lib.pause(item)
+        wait { !item.running }
+        assertEquals(listOf(null, 5L, work, true), listOf(item.error, item.left, item.work, item.paused))
+        assertTrue(!lib.has(item.url))
+        lib.start(item)
+        host.go.complete(Unit)
+        wait { !item.running }
+        assertEquals(listOf(null, 0L, null, false), listOf(item.error, item.left, item.work, item.paused))
+        assertTrue(host.there.isEmpty())
+    }
+
+    @Test fun piecesGoWithTheItemOrWhenAnotherQualityIsWanted() {
+        val host = Pieces()
+        val lib = Library(host)
+        lib.add(listOf("https://a.com/1"), Want())
+        val item = lib.items.single()
+        wait { host.there.isNotEmpty() }
+        item.job!!.cancel()
+        wait { !item.running }
+        val work = item.work
+        lib.add(listOf(item.url), Want(height = 360))
+        wait { item.work.let { it != null && it != work && it in host.there } }
+        assertTrue(work !in host.there)
+        item.job!!.cancel()
+        wait { !item.running }
+        lib.remove(item)
+        assertTrue(host.there.isEmpty())
+    }
+
+    @Test fun theQueueCanBeChanged() {
+        val host = Pieces()
+        val lib = Library(host)
+        lib.prefs.parallel = 1
+        fun item(n: Int) = lib.items.first { it.url.endsWith("/$n") }
+        for (n in 1..4) { lib.add(listOf("https://a.com/$n"), Want()); wait { if (n == 1) host.order.size == 1 else lib.place(item(n)) == n - 1 } }
+        lib.move(item(4), true)
+        lib.move(item(2), false)
+        assertEquals(listOf(0, 3, 2, 1), (1..4).map { lib.place(item(it)) })
+        host.go.complete(Unit)
+        wait { lib.idle }
+        assertEquals(listOf(1, 4, 3, 2).map { "https://a.com/$it" }, host.order)
+    }
 }

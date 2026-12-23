@@ -55,9 +55,9 @@ object Paths {
     }
 
     /** Removes what runs that were killed left behind. Some of it holds logins. */
-    fun removeOld(saveDir: File) {
+    fun removeOld(saveDir: File, keep: Set<String>) {
         // A day: the number may belong to another program by now, and no download takes that long.
-        work.listFiles().orEmpty().filter { abandoned(it.name) || System.currentTimeMillis() - it.lastModified() > 86_400_000L }.forEach { it.deleteRecursively() }
+        work.listFiles().orEmpty().filter { it.name !in keep }.filter { abandoned(it.name) || System.currentTimeMillis() - it.lastModified() > 86_400_000L }.forEach { it.deleteRecursively() }
         val part = Regex("""\.magpie-([0-9a-f-]{36,})\.part""")
         saveDir.listFiles().orEmpty().filter { f -> part.matchEntire(f.name)?.let { abandoned(it.groupValues[1]) } == true }.forEach { it.delete() }
     }

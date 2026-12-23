@@ -2,7 +2,6 @@ package com.h4ru.magpie
 
 import java.io.File
 
-/** Left by a download that broke off: pieces, notes on them, and picture or sound that was not joined yet. */
 /** What a stopped recording left in [dir]. */
 fun recordings(dir: File): List<File> = dir.listFiles().orEmpty().filter { it.name.endsWith(".part") && it.length() > 0 }.sortedBy { it.name }
 
@@ -26,6 +25,7 @@ suspend fun mend(dir: File, sound: Boolean, ffmpeg: suspend (List<String>) -> In
     }
 }
 
+/** Left by a download that broke off: pieces, notes on them, and picture or sound that was not joined yet. */
 private val UNFINISHED = Regex(""".*(\.part|\.ytdl|\.part-Frag.*|_\d{5}\.(f.+|temp)\.\w+)""")
 
 /** The whole files in [dir]. After a failure yt-dlp leaves others there too. */

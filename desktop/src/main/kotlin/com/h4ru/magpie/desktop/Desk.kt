@@ -60,12 +60,15 @@ object Desk : Host {
     }
 
     override suspend fun download(item: Item, listener: Listener): Got {
-        val got = Engine.download(item.url, listener, item.want, item.files.filter { !it.made }.map { File(it.at) })
+        val got = Engine.download(item.url, listener, item.want, item.files.filter { !it.made }.map { File(it.at) }, item.work?.let { File(Paths.work, it) })
         return Got(got.files.map { look(it.path) }, got.partial)
     }
 
     override suspend fun ask(url: String, options: List<String>): String = Engine.ask(url, options)
     override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit) = Ffmpeg.run(args, line)
+    override fun pieces(work: String) = File(Paths.work, work).walk().filter { it.isFile }.sumOf { it.length() }
+    override fun forget(work: String) = Engine.remove(File(Paths.work, work))
+    override fun tidy(keep: Set<String>) { kotlin.concurrent.thread(isDaemon = true) { Paths.removeOld(Settings.saveDir, keep) } }
     override fun workDir() = File(Paths.work, Paths.runName()).apply { mkdirs() }
     override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T = block(file.at)
     override suspend fun keep(item: Item, file: File, name: String): Kept = look(Engine.keep(file, File(item.files.first().at).parentFile, name).path)

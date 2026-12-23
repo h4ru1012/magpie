@@ -22,6 +22,7 @@ import com.h4ru.magpie.withoutCopies
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -37,16 +38,19 @@ class Saved(val files: List<File>, val partial: Boolean)
 
 /** Runs the yt-dlp program for one link and moves what it made into the save folder. */
 object Engine {
-    /** [had]: files of an earlier try, which are not saved a second time. */
-    suspend fun download(link: String, listener: Listener, want: Want, had: List<File> = emptyList()): Saved {
+    /**
+     * [had]: files of an earlier try, which are not saved a second time.
+     * [folder] is left behind when it fails, for the next try to go on with, and also when it does not.
+     */
+    suspend fun download(link: String, listener: Listener, want: Want, had: List<File> = emptyList(), folder: File? = null): Saved {
         Tools.ensure { text, p -> if (text.isNotEmpty()) { listener.state(text); listener.progress(p) } }
         val url = TweetParser.onX(link)
         // X locks accounts it finds suspicious, so the account is used only for what needs it.
         if (Login.forUrl(url) == Login.X && (Login.X.loggedIn || Settings.firefox)) {
-            try { return attempt(url, listener, want, had, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
+            try { return attempt(url, listener, want, had, folder, useLogin = false) } catch (e: SaveException) { throw e } catch (_: DownloadException) {}
             kotlinx.coroutines.delay(Pace.wait(System.currentTimeMillis()))
         }
-        return attempt(url, listener, want, had, useLogin = true)
+        return attempt(url, listener, want, had, folder, useLogin = true)
     }
 
     /** The login for yt-dlp or gallery-dl, which take it the same way: the one kept here, else Firefox's if that is wanted and [allowed]. */
@@ -84,14 +88,16 @@ object Engine {
     /** Moves a file made here into [dir]. */
     suspend fun keep(file: File, dir: File, name: String): File = withContext(Dispatchers.IO) { store(listOf(Ready(file, name, "")), dir, emptyList()).single() }
 
-    private suspend fun attempt(url: String, listener: Listener, want: Want, had: List<File>, useLogin: Boolean, live: Boolean = false): Saved {
+    private suspend fun attempt(url: String, listener: Listener, want: Want, had: List<File>, folder: File?, useLogin: Boolean, live: Boolean = false): Saved {
         val sound = want.sound
         listener.state(if (sound) "소리 찾는 중" else "영상 찾는 중")
         listener.progress(null)
-        val id = Paths.runName()
-        val work = File(Paths.work, id).apply { mkdirs() }
+        // A recording cannot go on where it was.
+        val given = folder.takeIf { !live }
+        val work = (given ?: File(Paths.work, Paths.runName())).apply { mkdirs() }
+        val id = work.name
         // yt-dlp rewrites the cookie file it is given, so every download gets its own copy.
-        val jar = File(Paths.work, "$id.cookies")
+        val jar = File(Paths.work, "${Paths.runName()}.cookies")
         try {
             val login = Login.forUrl(url)
             val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { useLogin && it.isFile }?.let { Paths.privately(jar, it.readBytes()) }
@@ -128,11 +134,11 @@ object Engine {
             listener.recording(null)
             listener.progress(null)
             if (!live && want.live && Ytdlp.onAir(output)) {
-                if (finished(work).none { !sound || isSound(it) }) return attempt(url, listener, want, had, useLogin, live = true)
+                if (finished(work).none { !sound || isSound(it) }) return attempt(url, listener, want, had, folder, useLogin, live = true)
                 // The other videos of a list are saved first: the recording may take hours.
                 val first = save(url, id, infos, want, work, had, listener, code != 0)
                 (first.files - had.toSet()).forEach { listener.kept(Desk.look(it.path)) }
-                return try { attempt(url, listener, want, had, useLogin, live = true).let { Saved(first.files + it.files, first.partial || it.partial) } } catch (e: DownloadException) {
+                return try { attempt(url, listener, want, had, folder, useLogin, live = true).let { Saved(first.files + it.files, first.partial || it.partial) } } catch (e: DownloadException) {
                     System.err.println("recording: ${e.message}")
                     Saved(first.files, true)
                 }
@@ -161,7 +167,7 @@ object Engine {
                     }
                 }
             }
-            if (!ok && Ytdlp.extrasFailed(output) && want.subs) return attempt(url, listener, want.copy(subs = false), had, useLogin)
+            if (!ok && Ytdlp.extrasFailed(output) && want.subs) return attempt(url, listener, want.copy(subs = false), had, folder, useLogin)
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
@@ -180,10 +186,12 @@ object Engine {
             return save(url, id, infos, want, work, had, listener, partial, about)
         } finally {
             jar.delete()
-            // After a cancel the killed programs may hold their files for a moment.
-            for (i in 1..20) { if (work.deleteRecursively()) break; Thread.sleep(100) }
+            if (given == null) remove(work)
         }
     }
+
+    /** After a cancel the killed programs may hold their files for a moment. */
+    fun remove(work: File) { for (i in 1..20) { if (work.deleteRecursively()) break; Thread.sleep(100) } }
 
     private suspend fun save(url: String, id: String, infos: Map<String, Info>, want: Want, work: File, had: List<File>, listener: Listener, partial: Boolean, about: Info? = null): Saved {
         var made = withoutCopies(finished(work).filter { !want.sound || isSound(it) })
@@ -205,7 +213,8 @@ object Engine {
         var here: Info? = null // of the file that comes next
         val (code, output) = run(listOf(Tools.gallerydl.path) + Gallery.options(work.path, photosOnly, null, rate) + account + url) { line ->
             Gallery.read(line, url)?.let { here = it; return@run false } // the words of a post are no message
-            if (line.startsWith(work.path)) { listener.state("사진 받는 중 ${++count}"); here?.let { told(File(line.trim()).name, it) } }
+            val at = Gallery.saved(line)
+            if (at.startsWith(work.path)) { listener.state("사진 받는 중 ${++count}"); here?.let { told(File(at).name, it) } }
             true
         }
         if (count >= Gallery.MOST) listener.cut(Gallery.MOST)
@@ -245,8 +254,10 @@ object Engine {
     /** yt-dlp may have started ffmpeg: stop that too. */
     private fun kill(p: Process) {
         if (!p.isAlive) return
-        p.descendants().forEach { it.destroyForcibly() }
-        p.destroyForcibly()
+        val all = p.descendants().toList() + p.toHandle()
+        all.forEach { it.destroyForcibly() }
+        // The next try may write to the same files.
+        all.forEach { runCatching { it.onExit().get(3, TimeUnit.SECONDS) } }
     }
 
     /** Better to stop now than at the end. */

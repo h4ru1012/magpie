@@ -51,6 +51,9 @@ data class Want(
 ) {
     val cut get() = from != null || to != null
 
+    /** Whether what was begun for [other] can be gone on with for this. */
+    fun continues(other: Want) = sound == other.sound && height == other.height && subs == other.subs && from == other.from && to == other.to
+
     fun json(): JSONObject = JSONObject().put("sound", sound).put("height", height ?: 0).put("subs", subs).put("from", from).put("to", to)
         .put("text", text).put("live", live).put("pick", pick).put("hidden", hidden).put("rate", rate).put("naming", naming.name).put("folders", folders.name)
 

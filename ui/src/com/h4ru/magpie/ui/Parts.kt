@@ -172,7 +172,7 @@ fun rememberListState(newest: Any?): LazyListState {
     return state
 }
 
-enum class Status { Busy, Failed, Done }
+enum class Status { Busy, Paused, Failed, Done }
 
 /** With [more] it is in the menu and not shown at once. */
 class Action(val label: String, val more: Boolean = false, val bad: Boolean = false, val run: () -> Unit)
@@ -210,6 +210,7 @@ fun DownloadRow(
                         else CircularProgressIndicator(Modifier.size(30.dp), p.text, 2.5.dp, p.track, StrokeCap.Round)
                         Icon(Icons.Close, "취소", Modifier.size(12.dp), tint = p.muted)
                     }
+                    Status.Paused -> IconButton(onRetry) { Icon(Icons.Play, "이어받기", Modifier.size(20.dp)) }
                     Status.Failed -> IconButton(onRetry) { Icon(Icons.Retry, "다시 시도", Modifier.size(20.dp), tint = p.bad) }
                     Status.Done -> Icon(Icons.Check, "완료", Modifier.size(20.dp), tint = p.good)
                 }

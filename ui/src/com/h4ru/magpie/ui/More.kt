@@ -255,6 +255,7 @@ fun Library.restoreBackup(text: String): Int? {
     subs.save()
     val known = items.map { it.key to it.sound }.toSet()
     val new = read(o.optJSONArray("items") ?: JSONArray()).filter { (it.key to it.sound) !in known }
+    new.forEach { it.work = null }
     // Another device's files are not here, and Android there gave the same addresses to other files.
     new.forEach { i -> i.files = i.files.filter { f -> runCatching { host.exists(f) && host.look(f.at).let { it.name == f.name && it.bytes == f.bytes } }.getOrDefault(false) } }
     addSaved(new)
