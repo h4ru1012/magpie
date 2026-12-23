@@ -1,8 +1,15 @@
 package com.h4ru.magpie.desktop
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerEventType
+import com.h4ru.magpie.Convert
 import com.h4ru.magpie.Kind
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.ui.Action
@@ -12,9 +19,14 @@ import com.h4ru.magpie.ui.Item
 import com.h4ru.magpie.ui.Kept
 import com.h4ru.magpie.ui.Library
 import com.h4ru.magpie.ui.Listener
+import com.h4ru.magpie.ui.MagpieTheme
+import com.h4ru.magpie.ui.Making
+import com.h4ru.magpie.ui.UpdateBanner
+import com.h4ru.magpie.ui.convert
 import com.h4ru.magpie.ui.backup
 import com.h4ru.magpie.ui.restoreBackup
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
@@ -44,7 +56,8 @@ class LibraryTest {
         override suspend fun ask(url: String, options: List<String>): String { asked.incrementAndGet(); delay(50); return """{"title":"t","entries":[{"_type":"url","url":"https://a.com/1"}]}""" }
         override suspend fun askGallery(url: String, options: List<String>) = ""
         override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit) = 0 to ""
-        override fun workDir() = File(".")
+        // Its own: whoever asks for it deletes it with all that is in it.
+        override fun workDir(): File = Files.createTempDirectory("magpie-test").toFile()
         override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T = block(file.at)
         override suspend fun keep(item: Item, file: File, name: String) = file(name)
         override fun look(at: String) = kept.getValue(at)
@@ -120,5 +133,31 @@ class LibraryTest {
         while (reader.isAlive) { val i = Item("https://b.com", Want()); lib.addSaved(listOf(i)); lib.remove(i) }
         assertNull(wrong)
         assertTrue(lib.items.size == 500)
+    }
+
+    /** Updating ends the app, so its button is dead while anything is being made. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test fun noUpdateWhileConverting() {
+        val go = CompletableDeferred<Unit>()
+        val host = object : Fake() { override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String> { go.await(); return 1 to "" } }
+        val lib = Library(host)
+        lib.add(listOf("https://a.com/1"), Want())
+        val item = lib.items.single()
+        wait { !item.running }
+        var clicks = 0
+        val scene = ImageComposeScene(400, 80) { MagpieTheme(false) { UpdateBanner("new", "update", lib.idle) { clicks++ } } }
+        var now = 0L
+        fun click() {
+            Snapshot.sendApplyNotifications()
+            repeat(3) { now += 16_000_000L; scene.render(now) }
+            for (e in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) scene.sendPointerEvent(e, Offset(350f, 40f), timeMillis = now / 1_000_000, button = PointerButton.Primary)
+        }
+        click(); assertEquals(1, clicks)
+        lib.convert(item, item.files.single(), Making(Convert.To.GIF, 0, 3, 0, 320))
+        click(); assertEquals(1, clicks)
+        go.complete(Unit)
+        wait { item.making == null }
+        click(); assertEquals(2, clicks)
+        scene.close()
     }
 }

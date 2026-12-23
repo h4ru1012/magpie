@@ -123,6 +123,8 @@ object Ytdlp {
             .ifEmpty { lines.drop(at + 1).firstOrNull(String::isNotBlank)?.removePrefix("[download]")?.trim().orEmpty() }
         fun has(vararg words: String) = words.any { error.contains(it, true) }
         return when {
+            // "unable to download video data: [Errno 28] …" is not about the connection, and trying again does not help.
+            has("No space left on device", "Errno 28]") -> "남은 공간이 부족합니다"
             has("HTTP Error 451") -> "이 나라에서는 제공하지 않는다고 사이트가 거절했습니다"
             has("Unsupported URL") -> "지원하지 않는 링크입니다"
             // Before the login case: logging in again here does not help.

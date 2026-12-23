@@ -52,6 +52,11 @@ import kotlinx.coroutines.withContext
  */
 class Phone private constructor(private val app: Context) : Host {
     override val scope = MainScope()
+    init {
+        // Left over from a killed run. Up to 0.7.0 it was in the cache.
+        app.work.deleteRecursively()
+        for (n in listOf("work", "pick", "make")) File(app.cacheDir, n).deleteRecursively()
+    }
     private val settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val downloads = Downloads(app)
     private val sites = SiteEngine(app)
@@ -155,7 +160,7 @@ class Phone private constructor(private val app: Context) : Host {
     }
 
     private suspend fun picked(id: String, found: ParseResult.Found, listener: Listener, want: Want, info: Info, name: (Int) -> String): Got {
-        val dir = File(app.cacheDir, "pick/${UUID.randomUUID()}").apply { mkdirs() }
+        val dir = File(app.work, "pick/${UUID.randomUUID()}").apply { mkdirs() }
         try {
             val count = found.videos.size + found.photos.size
             val all = (0 until count).map { i ->
@@ -203,7 +208,7 @@ class Phone private constructor(private val app: Context) : Host {
     override suspend fun askGallery(url: String, options: List<String>): String = sites.askGallery(url, options)
     override suspend fun hash(file: Kept): String? = downloads.hash(Uri.parse(file.at))
     override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String> { sites.prepare(); return Ffmpeg.run(app, args, line) }
-    override fun workDir() = File(app.cacheDir, "make/${UUID.randomUUID()}").apply { mkdirs() }
+    override fun workDir() = File(app.work, "make/${UUID.randomUUID()}").apply { mkdirs() }
 
     override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T {
         val dir = workDir()

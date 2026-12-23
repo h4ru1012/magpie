@@ -29,6 +29,12 @@ class YtdlpTest {
         assertTrue(text, text.startsWith("연결이 중간에 끊겼습니다"))
     }
 
+    @Test fun aFullDiskIsNotTriedAgain() {
+        val text = Ytdlp.explain("ERROR: unable to download video data: [Errno 28] No space left on device", "https://a.com/1")
+        assertEquals("남은 공간이 부족합니다", text)
+        assertTrue(!Ytdlp.passing(text))
+    }
+
     @Test fun soundOnly() {
         val o = Ytdlp.options(Want(sound = true), "out")
         assertTrue("-x" in o && "--merge-output-format" !in o)

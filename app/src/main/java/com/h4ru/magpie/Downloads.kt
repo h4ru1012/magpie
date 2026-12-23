@@ -22,6 +22,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+/** For what is being downloaded, chosen or converted. Not the cache: when space runs out Android empties that at any moment. */
+val Context.work get() = File(noBackupFilesDir, "work")
+
 /** Where a file goes: a folder below the save folder, or [hidden] in the app. */
 class Place(val folder: String, val hidden: Boolean)
 
@@ -83,8 +86,10 @@ class Downloads(private val context: Context) {
         val free = synchronized(saving) {
             generateSequence(1) { it + 1 }.map { if (it == 1) name else "${name.substring(0, dot)}_$it${name.substring(dot)}" }.first(saving::add)
         }
-        try { return write(free, mime, place, write) } finally { synchronized(saving) { saving -= free } }
+        try { return write(free, mime, place, write) } catch (e: IOException) { throw e.full() ?: e } finally { synchronized(saving) { saving -= free } }
     }
+
+    private fun IOException.full() = if ((cause as? ErrnoException)?.errno == OsConstants.ENOSPC) SaveException("남은 공간이 부족합니다") else null
 
     private suspend fun write(name: String, mime: String, place: Place, write: suspend (FileOutputStream) -> Unit): Uri = withContext(Dispatchers.IO) {
         if (place.hidden) return@withContext inPrivate(name, write)
@@ -185,7 +190,7 @@ class Downloads(private val context: Context) {
                             if (n < 0) break
                             // Not the network's fault: trying again would not help.
                             try { out.write(buffer, 0, n) } catch (e: IOException) {
-                                throw SaveException(if ((e.cause as? ErrnoException)?.errno == OsConstants.ENOSPC) "남은 공간이 부족합니다" else "파일을 저장하지 못했습니다: ${e.message}")
+                                throw e.full() ?: SaveException("파일을 저장하지 못했습니다: ${e.message}")
                             }
                             done += n
                             if (total > 0) onProgress(done.toFloat() / total)

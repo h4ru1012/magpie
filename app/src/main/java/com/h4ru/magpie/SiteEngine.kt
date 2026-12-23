@@ -49,9 +49,9 @@ class SiteEngine(context: Context) {
         val sound = want.sound
         listener.state(if (sound) "소리 찾는 중" else "사진·영상 찾는 중")
         val id = UUID.randomUUID().toString()
-        val work = File(app.cacheDir, "work/$id")
+        val work = File(app.work, id)
         work.mkdirs()
-        val cookies = File(app.cacheDir, "work/$id.cookies")
+        val cookies = File(app.work, "$id.cookies")
         try {
             val request = YoutubeDLRequest(url)
             for ((option, argument) in Ytdlp.pairs(Ytdlp.options(want, "${work.absolutePath}/%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s", live))) {
@@ -81,7 +81,7 @@ class SiteEngine(context: Context) {
                         when (val l = Ytdlp.read(line)) {
                             is Ytdlp.Line.About -> infos[l.number] = l.info
                             is Ytdlp.Line.Progress -> {
-                                if (l.total > app.cacheDir.usableSpace) { tooBig = l.total; quit(id) }
+                                if (l.total > app.noBackupFilesDir.usableSpace) { tooBig = l.total; quit(id) }
                                 report(line, percent, listener)
                             }
                             else -> report(line, percent, listener)
@@ -196,7 +196,7 @@ class SiteEngine(context: Context) {
     suspend fun ask(url: String, options: List<String>): String {
         prepare()
         val id = UUID.randomUUID().toString()
-        val cookies = File(app.cacheDir, "work/$id.cookies").apply { parentFile!!.mkdirs() }
+        val cookies = File(app.work, "$id.cookies").apply { parentFile!!.mkdirs() }
         try {
             val request = YoutubeDLRequest(url)
             for ((option, argument) in Ytdlp.pairs(options)) if (argument == null) request.addOption(option) else request.addOption(option, argument)
@@ -210,7 +210,7 @@ class SiteEngine(context: Context) {
 
     suspend fun askGallery(url: String, options: List<String>): String {
         prepare()
-        val cookies = File(app.cacheDir, "work/${UUID.randomUUID()}.cookies").apply { parentFile!!.mkdirs() }
+        val cookies = File(app.work, "${UUID.randomUUID()}.cookies").apply { parentFile!!.mkdirs() }
         try {
             val login = writeCookies(url, cookies)
             if (Links.galleryOnly(url) && "bsky.app" !in url && !Session.loggedIn()) throw ExtractException("X 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요")
@@ -223,7 +223,6 @@ class SiteEngine(context: Context) {
         withContext(Dispatchers.IO) {
             if (!ready) {
                 listener.state("받기 엔진 준비 중 (처음 한 번만 오래 걸립니다)")
-                File(app.cacheDir, "work").deleteRecursively() // left over from a killed run
                 try {
                     YoutubeDL.getInstance().init(app)
                     FFmpeg.getInstance().init(app)
