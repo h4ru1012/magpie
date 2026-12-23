@@ -154,27 +154,28 @@ class Downloads(private val context: Context) {
     }
 
     /** A file, or a folder in [tree]. */
-    class Found(val at: Uri, val name: String, val folder: Boolean, val bytes: Long)
+    class Found(val at: Uri, val name: String, val folder: Boolean, val bytes: Long, val time: Long)
 
-    /** All that was saved, private files too, the newest first where Android tells. */
+    /** All that was saved, private files too, the newest first. */
     suspend fun all(): List<Found> = withContext(Dispatchers.IO) {
         fun media(collection: Uri, folder: String): List<Found> = runCatching {
-            resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE), "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("$folder/Magpie/%"), "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
-                generateSequence { if (c.moveToNext()) Found(ContentUris.withAppendedId(collection, c.getLong(0)), c.getString(1).orEmpty(), false, c.getLong(2)) else null }.toList()
+            resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_ADDED), "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("$folder/Magpie/%"), null)?.use { c ->
+                generateSequence { if (c.moveToNext()) Found(ContentUris.withAppendedId(collection, c.getLong(0)), c.getString(1).orEmpty(), false, c.getLong(2), c.getLong(3) * 1000) else null }.toList()
             }
         }.getOrNull().orEmpty()
         fun inside(tree: Uri, dir: Uri, deep: Int): List<Found> = children(tree, dir).flatMap { if (!it.folder) listOf(it) else if (deep > 0) inside(tree, it.at, deep - 1) else emptyList() }
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
-        media(MediaStore.Video.Media.getContentUri(volume), Environment.DIRECTORY_MOVIES) + media(MediaStore.Images.Media.getContentUri(volume), Environment.DIRECTORY_PICTURES) +
+        val all = media(MediaStore.Video.Media.getContentUri(volume), Environment.DIRECTORY_MOVIES) + media(MediaStore.Images.Media.getContentUri(volume), Environment.DIRECTORY_PICTURES) +
             media(MediaStore.Audio.Media.getContentUri(volume), Environment.DIRECTORY_MUSIC) +
             tree?.let { t -> runCatching { inside(t, DocumentsContract.buildDocumentUriUsingTree(t, DocumentsContract.getTreeDocumentId(t)), 2) }.getOrNull() }.orEmpty() +
-            private.listFiles().orEmpty().filter { it.name !in saving }.sortedByDescending { it.lastModified() }.map { Found(FileProvider.getUriForFile(context, "com.h4ru.magpie.files", it), it.name, false, it.length()) }
+            private.listFiles().orEmpty().filter { it.name !in saving }.map { Found(FileProvider.getUriForFile(context, "com.h4ru.magpie.files", it), it.name, false, it.length(), it.lastModified()) }
+        all.sortedByDescending { it.time }
     }
 
     private fun children(tree: Uri, dir: Uri): List<Found> {
-        val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE)
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
         return resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir)), columns, null, null, null)?.use { c ->
-            generateSequence { if (c.moveToNext()) Found(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), c.getString(1).orEmpty(), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0 else c.getLong(3)) else null }.toList()
+            generateSequence { if (c.moveToNext()) Found(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), c.getString(1).orEmpty(), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0 else c.getLong(3), if (c.isNull(4)) 0 else c.getLong(4)) else null }.toList()
         }.orEmpty()
     }
 

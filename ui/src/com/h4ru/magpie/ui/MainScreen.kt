@@ -197,7 +197,7 @@ private fun PickBar(lib: Library, shell: Shell, shown: List<Item>) {
             if (secret.isNotEmpty()) lib.host.say("비공개로 받은 ${secret.size}개는 남겼습니다. 목록에서만 열 수 있기 때문입니다")
         })
         free.sumOf { it.files.size }.let { n -> if (n > 0) add(Action("파일까지 지우기", bad = true) {
-            shell.confirm("파일까지 지우기", "${free.size}편의 파일 ${n}개(${sizeText(free.sumOf { i -> i.files.sumOf { it.bytes } })})를 ${if (lib.host.trash) "휴지통으로 보냅니다." else "이 기기에서 지웁니다. 되돌릴 수 없습니다."}", "지우기") { lib.removeWithFiles(free) }
+            shell.confirm("파일까지 지우기", "${free.size}편의 파일 ${n}개(${sizeText(free.sumOf { i -> i.files.sumOf { it.bytes } })})를 ${if (lib.host.trash) "휴지통으로 보냅니다." else "이 기기에서 지웁니다. 되돌릴 수 없습니다."}", "지우기") { done(); lib.removeWithFiles(free) }
         }) }
     }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {

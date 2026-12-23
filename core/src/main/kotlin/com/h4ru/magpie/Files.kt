@@ -82,11 +82,14 @@ private val POSTS = listOf<Pair<Regex, (MatchResult) -> String>>(
     Regex("""Reddit_(\w{4,10})_photo\d+\.\w+""") to { "https://www.reddit.com/comments/${it.groupValues[1]}" },
 )
 
+/** Put before the ending when there was a file of that name already. */
+private val COPY = Regex(""" \(\d+\)(?=\.\w+$)""")
+
 /** The post a saved file came from, when its name tells. */
-fun postOf(name: String): String? = POSTS.firstNotNullOfOrNull { (r, link) -> r.matchEntire(name)?.let(link) }
+fun postOf(name: String): String? = name.replace(COPY, "").let { n -> POSTS.firstNotNullOfOrNull { (r, link) -> r.matchEntire(n)?.let(link) } }
 
 /** The same for files that were saved together. */
-fun together(name: String): String = postOf(name) ?: name.substringBeforeLast('.').replace(Regex("""_(\d{5}|photo\d+)$"""), "")
+fun together(name: String): String = (postOf(name) ?: name.replace(COPY, "").substringBeforeLast('.').replace(Regex("""_(\d{5}|photo\d+)$"""), "")) + COPY.find(name)?.value.orEmpty()
 
 private val SOUND = setOf("m4a", "mp3", "opus", "ogg", "aac", "flac", "wav", "wma", "mka")
 

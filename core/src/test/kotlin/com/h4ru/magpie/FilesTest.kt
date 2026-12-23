@@ -103,6 +103,8 @@ class FilesTest {
         assertEquals("https://x.com/i/status/604341487988576256", postOf("Twitter_604341487988576256_photo1.jpg"))
         assertEquals(null, postOf("Twitter_604341487988576256_00001.mp4")) // the number of the video and not of the post
         assertEquals(null, postOf("강의_2.mp4"))
+        assertEquals("https://www.youtube.com/watch?v=aqz-KE-bpKQ", postOf("Youtube_aqz-KE-bpKQ_00001 (2).mp4"))
+        assertEquals("Instagram_x (2)", together("Instagram_x_00002 (2).jpg"))
         assertEquals(listOf("Instagram_x", "Instagram_x", "강의_2"), listOf("Instagram_x_00001.jpg", "Instagram_x_00002.mp4", "강의_2.mp4").map(::together))
         assertEquals(listOf(true, true, true, false, false), listOf("a.MP4", "a.jpg", "a.m4a", "a.exe", "a").map(::isMedia))
     }

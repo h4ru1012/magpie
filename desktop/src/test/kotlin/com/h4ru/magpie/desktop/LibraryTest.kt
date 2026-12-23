@@ -7,8 +7,14 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.scene.ComposeScenePointer
 import com.h4ru.magpie.Convert
 import com.h4ru.magpie.Kind
 import com.h4ru.magpie.Want
@@ -25,6 +31,7 @@ import com.h4ru.magpie.ui.MagpieTheme
 import com.h4ru.magpie.ui.Sort
 import com.h4ru.magpie.ui.Making
 import com.h4ru.magpie.ui.UpdateBanner
+import com.h4ru.magpie.ui.Viewer
 import com.h4ru.magpie.ui.convert
 import com.h4ru.magpie.ui.backup
 import com.h4ru.magpie.ui.restoreBackup
@@ -327,5 +334,51 @@ class LibraryTest {
         val next = Logins(host)
         next.check(0); assertEquals("X 로그인이 끝났습니다", next.note?.text)
         next.forget("x.com"); assertNull(next.note)
+    }
+
+    /** A page is 400 x 400: a square picture, red on the left and blue on the right, and a green one after it. */
+    @OptIn(ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)
+    @Test fun picturesCanBeMadeLarger() {
+        fun picture(left: Int, right: Int) = java.awt.image.BufferedImage(200, 200, java.awt.image.BufferedImage.TYPE_INT_RGB).apply { for (x in 0..199) for (y in 0..199) setRGB(x, y, if (x < 100) left else right) }.toComposeImageBitmap()
+        val host = object : Fake() { override suspend fun picture(file: Kept, size: Int): ImageBitmap? = if (file.name == "a") picture(0xff0000, 0x0000ff) else picture(0x00ff00, 0x00ff00) }
+        val lib = Library(host)
+        val item = Item("https://a.com/1", Want()).apply { files = listOf("a", "b").map { Kept(it, it, Kind.PHOTO, 1) } }
+        lib.addSaved(listOf(item))
+        val scene = ImageComposeScene(400, 460) { MagpieTheme(false) { Viewer(lib, lib.items, item, 0) {} } }
+        var now = 0L
+        fun render(frames: Int = 40): (Int) -> Int {
+            var image: org.jetbrains.skia.Image? = null
+            repeat(frames) { Snapshot.sendApplyNotifications(); now += 16_000_000L; image = scene.render(now); Thread.sleep(2) }
+            val pixels = image!!.toComposeImageBitmap().toPixelMap()
+            return { x -> pixels[x, 300].toArgb() and 0xffffff }
+        }
+        fun pointer(id: Long, x: Float, down: Boolean) = ComposeScenePointer(PointerId(id), Offset(x, 260f), down, PointerType.Touch)
+        fun touch(type: PointerEventType, vararg p: ComposeScenePointer) { now += 16_000_000L; scene.sendPointerEvent(type, p.toList(), timeMillis = now / 1_000_000); render(1) }
+        fun swipe(from: Float, to: Float) {
+            touch(PointerEventType.Press, pointer(1, from, true))
+            for (i in 1..8) touch(PointerEventType.Move, pointer(1, from + (to - from) * i / 8, true))
+            touch(PointerEventType.Release, pointer(1, to, false))
+        }
+        val red = 0xff0000; val blue = 0x0000ff; val green = 0x00ff00
+        render().let { assertEquals(listOf(red, red, blue), listOf(20, 180, 380).map(it)) }
+
+        // Two fingers around x = 100, from 40 to 160 apart: four times as large, and what was there stays.
+        touch(PointerEventType.Press, pointer(1, 80f, true))
+        touch(PointerEventType.Press, pointer(1, 80f, true), pointer(2, 120f, true))
+        for (d in 30..80 step 10) touch(PointerEventType.Move, pointer(1, 100f - d, true), pointer(2, 100f + d, true))
+        touch(PointerEventType.Release, pointer(1, 20f, false), pointer(2, 180f, true))
+        touch(PointerEventType.Release, pointer(2, 180f, false))
+        render().let { assertEquals(listOf(red, red, red), listOf(20, 180, 380).map(it)) }
+
+        // Moves inside the large picture and does not turn the page.
+        swipe(350f, 20f)
+        render().let { assertEquals(listOf(red, blue, blue), listOf(20, 200, 380).map(it)) }
+
+        // The wheel makes it small again, and then a finger turns the page.
+        repeat(12) { now += 16_000_000L; scene.sendPointerEvent(PointerEventType.Scroll, Offset(200f, 260f), Offset(0f, 1f), timeMillis = now / 1_000_000) }
+        render().let { assertEquals(listOf(red, red, blue), listOf(20, 180, 380).map(it)) }
+        swipe(350f, 20f)
+        render(80).let { assertEquals(listOf(green, green, green), listOf(20, 180, 380).map(it)) }
+        scene.close()
     }
 }
