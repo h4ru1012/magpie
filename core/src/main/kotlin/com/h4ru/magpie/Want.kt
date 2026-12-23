@@ -2,8 +2,28 @@ package com.h4ru.magpie
 
 import org.json.JSONObject
 
-/** How saved files are called. */
-enum class Naming(val label: String) { ID("사이트_번호"), TITLE("제목"), DATE_TITLE("날짜_제목"), AUTHOR_TITLE("계정_제목") }
+/** What a file name can be made of. */
+enum class Part(val label: String) { SITE("사이트"), AUTHOR("계정"), TITLE("제목"), DATE("날짜"), ID("번호") }
+
+/** How saved files are called. The names of these are kept in the settings. */
+enum class Naming(vararg val parts: Part) {
+    ID(Part.SITE, Part.ID),
+    TITLE(Part.TITLE),
+    SITE_TITLE(Part.SITE, Part.TITLE),
+    AUTHOR_TITLE(Part.AUTHOR, Part.TITLE),
+    DATE_TITLE(Part.DATE, Part.TITLE),
+    SITE_AUTHOR_TITLE(Part.SITE, Part.AUTHOR, Part.TITLE),
+    SITE_AUTHOR_ID(Part.SITE, Part.AUTHOR, Part.ID),
+    SITE_DATE_TITLE(Part.SITE, Part.DATE, Part.TITLE),
+    DATE_AUTHOR_TITLE(Part.DATE, Part.AUTHOR, Part.TITLE),
+    SITE_AUTHOR_DATE_TITLE(Part.SITE, Part.AUTHOR, Part.DATE, Part.TITLE),
+    DATE_SITE_AUTHOR_TITLE(Part.DATE, Part.SITE, Part.AUTHOR, Part.TITLE),
+    SITE_AUTHOR_TITLE_ID(Part.SITE, Part.AUTHOR, Part.TITLE, Part.ID);
+
+    val label = parts.joinToString("_") { it.label }
+    /** What it looks like, for the settings. */
+    val example get() = Info("Youtube", "a1B2c3", "첫 비행", "까치", "20261223").fileName("Youtube_a1B2c3_00001.mp4", this)
+}
 
 /** Folders made inside the save folder. */
 enum class Folders(val label: String) { NONE("나누지 않음"), SITE("사이트별"), AUTHOR("사이트와 계정별") }
@@ -68,17 +88,25 @@ data class Info(
     val date: String = "",
     val text: String = "", val url: String = "",
 ) {
-    /** The name for a file whose working name is [old], which is kept when the wanted parts are unknown. */
-    fun fileName(old: String, naming: Naming): String {
+    /**
+     * The name for a file whose working name is [old], which is kept when the wanted parts are unknown.
+     * [n]: the how manyth file of the post it is.
+     */
+    fun fileName(old: String, naming: Naming, n: Int = 1): String {
+        if (naming == Naming.ID) return old
         val end = old.substringAfterLast('.', "")
-        val name = when (naming) {
-            Naming.ID -> return old
-            Naming.TITLE -> title
-            Naming.DATE_TITLE -> listOf(date, title).filter { it.isNotBlank() }.joinToString("_")
-            Naming.AUTHOR_TITLE -> listOf(author, title).filter { it.isNotBlank() }.joinToString("_")
-        }
-        val safe = safe(name, 80)
-        return if (title.isBlank() || safe.isEmpty()) old else if (end.isEmpty()) safe else "$safe.$end"
+        var words = safe(title, 80)
+        val who = safe(author, 40)
+        // Without the post's words its number says which one it is, if it is known whose.
+        val numbered = words.isEmpty() || Part.TITLE !in naming.parts
+        if (numbered && (who.isEmpty() || id.isBlank() || Part.AUTHOR !in naming.parts)) return old
+        val parts = if (numbered && Part.ID !in naming.parts) naming.parts.map { if (it == Part.TITLE) Part.ID else it } else naming.parts.toList()
+        fun name() = parts.map { when (it) { Part.SITE -> safe(site, 40); Part.AUTHOR -> who; Part.TITLE -> words; Part.DATE -> date; Part.ID -> safe(id, 60) } }
+            .filter { it.isNotEmpty() }.joinToString("_") + if (n > 1) "_$n" else ""
+        // Too long: the words give way and not what comes after them.
+        while (words.isNotEmpty() && name().toByteArray().size > 200) words = words.dropLast(if (words.last().isLowSurrogate()) 2 else 1).trimEnd()
+        val safe = safe(name(), 200)
+        return if (end.isEmpty()) safe else "$safe.$end"
     }
 
     /** Below the save folder, without slashes at the ends. */
@@ -113,7 +141,9 @@ data class Info(
         fun read(json: String): Info? = runCatching {
             val o = JSONObject(json)
             fun s(vararg keys: String) = keys.firstNotNullOfOrNull { k -> o.opt(k)?.takeIf { it != JSONObject.NULL }?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
-            Info(s("extractor_key"), s("id"), s("title"), s("uploader", "channel", "uploader_id"), s("upload_date"), s("description"), s("webpage_url"))
+            // X: the account's own name, as everywhere else in the app, and not the one shown.
+            val x = o.optString("extractor_key") == "Twitter"
+            Info(s("extractor_key"), s("id"), s("title"), if (x) s("uploader_id", "uploader") else s("uploader", "channel", "uploader_id"), s("upload_date"), s("description"), s("webpage_url"))
         }.getOrNull()
     }
 }

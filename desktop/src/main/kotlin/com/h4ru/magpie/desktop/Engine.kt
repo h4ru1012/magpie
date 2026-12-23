@@ -144,6 +144,8 @@ object Engine {
             }
             if (live && finished(work).isNotEmpty()) return save(url, id, infos, want, work, had, listener, false)
             val photos = Photos.find(pages.all, url)
+            val about = Photos.about(pages.all, url)
+            if (about != null && TweetParser.tweetId(url) != null) infos.clear() // its title has the name in it once more
             val ok = code == 0 || photos.isNotEmpty() && Ytdlp.noVideo(output)
             var partial = !ok
             if (photos.isNotEmpty() && (ok || useLogin)) {
@@ -165,7 +167,7 @@ object Engine {
             val linked = Photos.linked(pages.all, url)
             if (!sound && photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
                 val why = try {
-                    val r = gallery(linked ?: url, ok, want.rate, account(cookies, useLogin), work, listener, login?.label.takeIf { linked == null })
+                    val r = gallery(linked ?: url, ok, want.rate, account(cookies, useLogin), work, listener, login?.label.takeIf { linked == null }) { name, i -> if (about == null) infos[name] = i }
                     partial = r.partial
                     r.why
                 } catch (e: IOException) {
@@ -175,7 +177,7 @@ object Engine {
                 if (!ok && finished(work).isEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
             } else if (!ok && (finished(work).isEmpty() || !useLogin)) throw DownloadException(Ytdlp.explain(output, url, login?.label))
             if (Ytdlp.onAir(output) && finished(work).isEmpty()) throw DownloadException(Ytdlp.ON_AIR)
-            return save(url, id, infos, want, work, had, listener, partial)
+            return save(url, id, infos, want, work, had, listener, partial, about)
         } finally {
             jar.delete()
             // After a cancel the killed programs may hold their files for a moment.
@@ -183,25 +185,27 @@ object Engine {
         }
     }
 
-    private suspend fun save(url: String, id: String, infos: Map<String, Info>, want: Want, work: File, had: List<File>, listener: Listener, partial: Boolean): Saved {
+    private suspend fun save(url: String, id: String, infos: Map<String, Info>, want: Want, work: File, had: List<File>, listener: Listener, partial: Boolean, about: Info? = null): Saved {
         var made = withoutCopies(finished(work).filter { !want.sound || isSound(it) })
         if (made.isEmpty()) throw DownloadException(if (want.sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다")
         if (want.pick && made.size > 1) made = listener.choose(made)
         listener.state("저장하는 중")
-        return withContext(Dispatchers.IO) { Saved(store(ready(made, infos, Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url), want, work), Settings.saveDir, had), partial) }
+        return withContext(Dispatchers.IO) { Saved(store(ready(made, infos, about ?: Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url), want, work), Settings.saveDir, had), partial) }
     }
 
     /** [why] nothing came, when gallery-dl can tell. */
     private class Photographed(val partial: Boolean, val why: String?)
 
     /** Runs gallery-dl into [work]. */
-    private suspend fun gallery(url: String, photosOnly: Boolean, rate: Int, account: List<String>, work: File, listener: Listener, site: String?): Photographed {
+    private suspend fun gallery(url: String, photosOnly: Boolean, rate: Int, account: List<String>, work: File, listener: Listener, site: String?, told: (String, Info) -> Unit): Photographed {
         if (!Tools.ensureGallery { text, p -> listener.state(text); listener.progress(p) }) return Photographed(!photosOnly, null)
         listener.state("사진 찾는 중")
         listener.progress(null)
         var count = 0
+        var here: Info? = null // of the file that comes next
         val (code, output) = run(listOf(Tools.gallerydl.path) + Gallery.options(work.path, photosOnly, null, rate) + account + url) { line ->
-            if (line.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
+            Gallery.read(line, url)?.let { here = it; return@run false } // the words of a post are no message
+            if (line.startsWith(work.path)) { listener.state("사진 받는 중 ${++count}"); here?.let { told(File(line.trim()).name, it) } }
             true
         }
         if (count >= Gallery.MOST) listener.cut(Gallery.MOST)

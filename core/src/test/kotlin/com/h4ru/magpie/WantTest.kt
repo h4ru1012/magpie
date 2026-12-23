@@ -33,6 +33,18 @@ class WantTest {
         assertEquals("20261222_a b c d.mp4", i.fileName("Youtube_x_00001.mp4", Naming.DATE_TITLE))
         assertEquals("Youtube/누구", i.folder(Folders.AUTHOR))
         assertEquals("k.mp4", i.copy(title = " ").fileName("k.mp4", Naming.DATE_TITLE))
+        assertEquals("Youtube_누구_a b c d.mp4", i.fileName("k.mp4", Naming.SITE_AUTHOR_TITLE))
+        assertEquals("20261222_Youtube_누구_a b c d_3.mp4", i.fileName("k.mp4", Naming.DATE_SITE_AUTHOR_TITLE, 3))
+        assertEquals("Youtube_누구_x.mp4", i.fileName("k.mp4", Naming.SITE_AUTHOR_ID))
+        // Photos often have no words: their number says which one it is.
+        assertEquals("Youtube_누구_x.jpg", i.copy(title = "").fileName("k.jpg", Naming.SITE_AUTHOR_TITLE))
+        assertEquals("Youtube_누구_x.jpg", i.copy(title = "").fileName("k.jpg", Naming.SITE_AUTHOR_TITLE_ID))
+        assertEquals("Youtube_a b c d.mp4", i.copy(author = "").fileName("k.mp4", Naming.SITE_AUTHOR_TITLE))
+        assertEquals("k.jpg", Info("a.com", "x").fileName("k.jpg", Naming.SITE_AUTHOR_ID))
+        // A long title gives way to what comes after it.
+        val long = i.copy(title = "😀가".repeat(200), author = "나".repeat(200)).fileName("k.mp4", Naming.SITE_AUTHOR_TITLE_ID, 12)
+        assertTrue(long, long.endsWith("_x_12.mp4") && long.toByteArray().size <= 204)
+        for (n in Naming.entries) assertEquals(n.name, n.parts.size, n.label.split("_").size)
         assertEquals("_con", Info.safe("con", 80))
         assertEquals("etc", Info.safe("../etc", 80))
         assertTrue(Info.safe("가".repeat(300), 300).toByteArray().size <= 200)

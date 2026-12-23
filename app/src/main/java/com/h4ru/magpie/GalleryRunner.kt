@@ -58,7 +58,7 @@ class GalleryRunner(private val app: Context) {
                 while (true) {
                     if (!reader.ready() && p.isAlive) { Thread.sleep(50); continue }
                     val l = reader.readLine() ?: break
-                    out.appendLine(l)
+                    if (!l.startsWith(Ytdlp.INFO)) out.appendLine(l) // the words of a post are no message
                     line(l)
                 }
                 p.waitFor()

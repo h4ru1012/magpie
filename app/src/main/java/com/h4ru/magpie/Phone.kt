@@ -132,13 +132,12 @@ class Phone private constructor(private val app: Context) : Host {
         val want = item.want
         if (Session.loggedIn()) delay(Pace.wait(System.currentTimeMillis()))
         val found = extractor.extract(id, want.height)
-        val text = found.text.orEmpty().replace(Regex("https://t\\.co/\\w+"), "").trim()
         listOfNotNull(found.author?.let { "@$it" }, found.text?.replace('\n', ' ')).joinToString("  ").ifEmpty { null }?.let(listener::title)
-        val info = Info("Twitter", id, text.lineSequence().first(), found.author.orEmpty(), TweetParser.date(id), text, "https://x.com/i/status/$id")
+        val info = TweetParser.about(found, id)
         val folder = info.folder(want.folders)
         val place = Place(folder, want.hidden)
         val count = found.videos.size + found.photos.size
-        fun name(i: Int) = info.fileName(downloads.name(id, found.author, i), want.naming)
+        fun name(i: Int) = info.fileName(downloads.name(id, found.author, i), want.naming, i + 1)
 
         if (want.pick && count > 1 && item.files.isEmpty()) return picked(id, found, listener, want, info, ::name)
         // Files of a tweet are saved one after the other, always in the same order: go on after those from the last try.

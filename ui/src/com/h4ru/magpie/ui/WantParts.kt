@@ -3,6 +3,7 @@ package com.h4ru.magpie.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -39,7 +40,7 @@ import kotlinx.coroutines.CancellationException
 
 /** One of a few values, picked from a menu. */
 @Composable
-fun <T> SettingChoice(title: String, value: T, all: List<T>, label: (T) -> String, onPick: (T) -> Unit) {
+fun <T> SettingChoice(title: String, value: T, all: List<T>, label: (T) -> String, example: ((T) -> String)? = null, onPick: (T) -> Unit) {
     val p = LocalPalette.current
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 20.dp, vertical = 13.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -48,7 +49,12 @@ fun <T> SettingChoice(title: String, value: T, all: List<T>, label: (T) -> Strin
             Text(label(value), color = p.muted, fontSize = 13.sp)
             DropdownMenu(open, { open = false }, containerColor = p.field) {
                 all.forEach { v ->
-                    DropdownMenuItem({ Text(label(v), fontSize = 14.sp, fontWeight = if (v == value) FontWeight.Bold else FontWeight.Normal) }, { open = false; onPick(v) })
+                    DropdownMenuItem({
+                        Column {
+                            Text(label(v), fontSize = 14.sp, fontWeight = if (v == value) FontWeight.Bold else FontWeight.Normal)
+                            example?.let { Text(it(v), color = p.muted, fontSize = 12.sp) }
+                        }
+                    }, { open = false; onPick(v) })
                 }
             }
         }
@@ -67,7 +73,7 @@ fun WantSettings(prefs: Prefs) {
     SettingSwitch("여러 개면 골라서 저장", "글에 사진·영상이 여럿이면 그림을 보고 고릅니다", want.pick) { onWant(want.copy(pick = !want.pick)) }
     SettingSwitch("글 내용도 저장", "제목, 작성자, 본문을 텍스트 파일로 남깁니다", want.text) { onWant(want.copy(text = !want.text)) }
     SettingSwitch("생방송 녹화", "방송 중인 링크를 끝날 때까지 받습니다", want.live) { onWant(want.copy(live = !want.live)) }
-    SettingChoice("파일 이름", want.naming, Naming.entries, { it.label }) { onWant(want.copy(naming = it)) }
+    SettingChoice("파일 이름", want.naming, Naming.entries, { it.label }, { it.example }) { onWant(want.copy(naming = it)) }
     SettingChoice("폴더 나누기", want.folders, Folders.entries, { it.label }) { onWant(want.copy(folders = it)) }
     SettingChoice("한 번에 받는 개수", prefs.parallel, listOf(1, 2, 3, 4, 5), { "${it}개" }) { prefs.parallel = it }
     SettingChoice("속도 제한", want.rate, listOf(0, 500, 1000, 2000, 5000, 10000), { if (it == 0) "없음" else if (it < 1000) "초당 ${it}KB" else "초당 ${it / 1000}MB" }) { onWant(want.copy(rate = it)) }

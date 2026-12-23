@@ -44,6 +44,24 @@ class FilesTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun photosAreNamedAfterTheirPost() {
+        fun line(vararg v: Pair<String, String>) = Regex("""\{(\w+)!j\}""").replace(Gallery.options("d", false, null).last().removePrefix("prepare:")) { m -> v.toMap()[m.groupValues[1]] ?: "null" }
+        val i = Gallery.read(line("category" to "\"bluesky\"", "date" to "\"2026-12-01 10:00:00\"", "title" to "\"\"", "text" to "\"첫 줄\\n둘째\"", "author" to """{"did":"x","handle":"a.bsky.social"}""", "post_id" to "\"3l\"", "id" to "7"), "https://b/1")!!
+        assertEquals(Info("Bluesky", "3l", "첫 줄", "a.bsky.social", "20261201", "첫 줄\n둘째", "https://b/1"), i)
+        assertEquals(null, Gallery.read("d/a.jpg", ""))
+        val dir = Files.createTempDirectory("magpie").toFile()
+        try {
+            val files = listOf("bluesky_1_a.jpg", "bluesky_2_b.jpg").map { dir.resolve(it).apply { writeText("x") } }
+            val r = ready(files, files.associate { it.name to i.copy(id = it.name) }, Info("", ""), Want(naming = Naming.SITE_AUTHOR_TITLE, text = true), dir)
+            assertEquals(listOf("Bluesky_a.bsky.social_첫 줄.jpg", "Bluesky_a.bsky.social_첫 줄_2.jpg", "Bluesky_a.bsky.social_첫 줄.txt"), r.map { it.name })
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun redditPostsHaveAName() {
+        val page = """[{"data":{"children":[{"data":{"id":"abc","title":"A &amp; B","author":"who","created_utc":1766448000.0}}]}}]"""
+        assertEquals(Info("Reddit", "abc", "A & B", "who", "20251223", "", "u"), Photos.about(listOf(page), "u"))
+    }
+
     @Test fun xAndRedditAreNotAskedTwice() {
         assertFalse(Gallery.after(true, "", "https://x.com/a/status/12"))
         assertFalse(Gallery.after(true, "", "https://www.reddit.com/r/a/comments/1/b/"))

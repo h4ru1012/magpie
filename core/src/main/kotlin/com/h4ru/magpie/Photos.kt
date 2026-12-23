@@ -26,6 +26,17 @@ object Photos {
         return emptyList()
     }
 
+    /** Whose post it is and what it says, for the names of its photos. */
+    fun about(pages: List<String>, url: String): Info? {
+        val tweet = TweetParser.tweetId(url)
+        if (tweet != null) return pages.firstNotNullOfOrNull { TweetParser.parse(it, tweet) as? ParseResult.Found }?.let { TweetParser.about(it, tweet) }
+        val post = pages.firstNotNullOfOrNull(::post) ?: return null
+        val day = post.optLong("created_utc").takeIf { it > 0 }?.let { java.time.Instant.ofEpochSecond(it).toString().take(10).replace("-", "") }.orEmpty()
+        return Info("Reddit", post.optString("id"), plain(post.optString("title")), post.optString("author"), day, plain(post.optString("selftext")), url)
+    }
+
+    private fun plain(html: String) = html.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").trim()
+
     /** The page on another site that a Reddit post is only a link to, such as an Imgur album. */
     fun linked(pages: List<String>, url: String): String? {
         if (TweetParser.tweetId(url) != null) return null

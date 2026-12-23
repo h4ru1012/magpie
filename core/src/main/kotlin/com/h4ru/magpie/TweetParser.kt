@@ -43,6 +43,11 @@ object TweetParser {
         return "https://x.com" + url.substringAfter("://").dropWhile { it != '/' }
     }
 
+    fun about(found: ParseResult.Found, tweetId: String): Info {
+        val text = found.text.orEmpty().replace(Regex("https?://t\\.co/\\w+"), "").trim()
+        return Info("Twitter", tweetId, text.lineSequence().first(), found.author.orEmpty(), date(tweetId), text, "https://x.com/i/status/$tweetId")
+    }
+
     /** The day of a tweet: its number holds the time. */
     fun date(tweetId: String): String = tweetId.toLongOrNull()?.takeIf { it > 1L shl 40 }?.let {
         java.time.Instant.ofEpochMilli((it shr 22) + 1288834974657L).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE).take(8)

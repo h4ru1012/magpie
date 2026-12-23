@@ -98,7 +98,9 @@ class SiteEngine(context: Context) {
             }
             listener.recording(null)
             listener.progress(null)
-            val other = Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url)
+            val about = Photos.about(pages.all, url)
+            if (about != null && TweetParser.tweetId(url) != null) infos.clear() // its title has the name in it once more
+            val other = about ?: Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url)
             suspend fun keep(found: List<File>) {
                 val files = if (want.pick && found.size > 1) listener.choose(found) else found
                 listener.state("저장하는 중")
@@ -149,8 +151,11 @@ class SiteEngine(context: Context) {
             if (!sound && !live && photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url, linked)) {
                 listener.state("사진 찾는 중")
                 var count = 0
+                var here: Info? = null // of the file that comes next
                 val said = try {
                     val (code, said) = gallery.run(Gallery.options(work.path, ok, cookies.takeIf { it.isFile }?.path, want.rate) + (linked ?: url)) {
+                        Gallery.read(it, linked ?: url)?.let { i -> here = i }
+                        if (it.startsWith(work.path) && about == null) here?.let { i -> infos[File(it.trim()).name] = i }
                         if (it.startsWith(work.path)) listener.state("사진 받는 중 ${++count}")
                     }
                     partial = Gallery.partial(code, ok, count)

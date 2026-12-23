@@ -47,17 +47,24 @@ class Ready(val file: File, val name: String, val folder: String)
 private val NUMBER = Regex(""".*_(\d{5})\.\w+""")
 
 /**
- * Names and places for [files]. [infos] has what yt-dlp told by file number, [other] is for the rest.
+ * Names and places for [files]. [infos] has what yt-dlp told by file number and gallery-dl by file name, [other] is for the rest.
  * The post's words are written next to the files in [work] when they are wanted.
  */
 fun ready(files: List<File>, infos: Map<String, Info>, other: Info, want: Want, work: File): List<Ready> {
-    fun info(f: File) = NUMBER.matchEntire(f.name)?.groupValues?.get(1)?.let(infos::get) ?: infos.values.firstOrNull() ?: other
-    val out = files.map { f -> info(f).let { Ready(f, it.fileName(f.name, want.naming), it.folder(want.folders)) } }
+    fun info(f: File) = infos[f.name] ?: NUMBER.matchEntire(f.name)?.groupValues?.get(1)?.let(infos::get) ?: infos.values.firstOrNull() ?: other
+    val used = HashMap<String, Int>()
+    val out = files.map { f ->
+        val info = info(f)
+        val folder = info.folder(want.folders)
+        val n = used.merge("$folder/${info.fileName(f.name, want.naming).substringBeforeLast('.')}", 1, Int::plus)!!
+        Ready(f, info.fileName(f.name, want.naming, n), folder)
+    }
     if (!want.text) return out
-    return out + out.groupBy { info(it.file) }.entries.mapIndexedNotNull { i, (info, own) ->
-        val text = info.asText()
+    // By what is written: the pictures of an album may each have a number of their own.
+    return out + out.groupBy { info(it.file).asText() }.values.mapIndexedNotNull { i, own ->
+        val info = info(own[0].file)
         if (info.title.isBlank() && info.text.isBlank()) return@mapIndexedNotNull null
-        Ready(File(work, "about$i.txt").apply { writeText(text) }, own[0].name.substringBeforeLast('.') + ".txt", own[0].folder)
+        Ready(File(work, "about$i.txt").apply { writeText(info.asText()) }, own[0].name.substringBeforeLast('.') + ".txt", own[0].folder)
     }
 }
 
