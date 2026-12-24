@@ -40,7 +40,7 @@ object Threads {
         val media = media(post).ifEmpty { extra?.optJSONObject("linked_inline_media")?.let(::media).orEmpty() }
         val videos = media.mapNotNull { video(it, height) }
         val photos = media.filter { video(it, height) == null }.mapNotNull(::photo)
-        val text = post.optJSONObject("caption")?.optString("text").orEmpty().trim()
+        val text = post.optJSONObject("caption")?.optString("text").orEmpty().let(Html::plain)
         val who = post.optJSONObject("user")?.optString("username").orEmpty()
         val day = post.optLong("taken_at").takeIf { it > 0 }?.let { Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.BASIC_ISO_DATE).take(8) }.orEmpty()
         val url = if (who.isEmpty()) "https://www.threads.com/t/$code" else "https://www.threads.com/@$who/post/$code"

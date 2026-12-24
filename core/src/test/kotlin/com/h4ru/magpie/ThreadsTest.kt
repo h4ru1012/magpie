@@ -52,4 +52,7 @@ class ThreadsTest {
         assertEquals("https://c.net/720.mp4", Threads.read(html, "U", 720)!!.videos.single())
         assertEquals("https://c.net/480.mp4", Threads.read(html, "U", 360)!!.videos.single())
     }
+
+    @Test fun emojiWrittenAsNumbers() =
+        assertEquals("a \uD83C\uDF84 & b", Threads.read(page(post("E", """"image_versions2":{"candidates":[]}""").replace("첫 줄", "a &#127876; &amp; b")), "E", null)!!.info.title)
 }
