@@ -82,40 +82,58 @@ object Photos {
 
     /**
      * Saves [urls] into [dir] as `<name>_photo1.jpg` and so on. [goOn] is asked often and may throw to stop.
-     * One that does not come is left out of the result; throws when none came.
+     * [from]: the page they are on, which some sites want to know. One that does not come is left out of the result; throws when none came.
      */
-    fun fetch(urls: List<String>, dir: File, name: String, goOn: () -> Unit, progress: (Int) -> Unit): List<File> {
+    fun fetch(urls: List<String>, dir: File, name: String, goOn: () -> Unit, from: String? = null, progress: (Int) -> Unit): List<File> {
         var last: IOException? = null
         val got = urls.mapIndexedNotNull { i, url ->
             progress(i + 1)
-            try { patiently(url, dir, "${name}_photo${i + 1}", goOn) } catch (e: IOException) { last = e; null }
+            try { patiently(url, dir, "${name}_photo${i + 1}", goOn, from) } catch (e: IOException) { last = e; null }
         }
         if (got.isEmpty()) last?.let { throw IOException("사진을 받지 못했습니다 (${it.message})", it) }
         return got
     }
 
-    private fun patiently(url: String, dir: File, name: String, goOn: () -> Unit): File {
+    private fun patiently(url: String, dir: File, name: String, goOn: () -> Unit, from: String?): File {
         var tries = 0
         while (true) {
             goOn()
-            try { return one(url, dir, name, goOn) } catch (e: IOException) {
+            try { return one(url, dir, name, goOn, from) } catch (e: IOException) {
                 if (++tries == 3) throw e
                 Thread.sleep(tries * 500L)
             }
         }
     }
 
-    private fun one(url: String, dir: File, name: String, goOn: () -> Unit): File {
+    /** The ending for a picture whose site does not say what it is, by how it begins. */
+    internal fun kind(file: File): String? {
+        val head = ByteArray(12)
+        val n = file.inputStream().use { it.read(head) }
+        val s = String(head, 0, maxOf(n, 0), Charsets.ISO_8859_1)
+        return when {
+            s.startsWith("\u00FF\u00D8\u00FF") -> "jpg"
+            s.startsWith("\u0089PNG") -> "png"
+            s.startsWith("GIF8") -> "gif"
+            s.startsWith("RIFF") && s.endsWith("WEBP") -> "webp"
+            s.drop(4).startsWith("ftypavif") -> "avif"
+            s.drop(4).startsWith("ftyp") -> "mp4"
+            else -> null
+        }
+    }
+
+    private fun one(url: String, dir: File, name: String, goOn: () -> Unit, from: String?): File {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 15_000
             c.readTimeout = 20_000
             c.setRequestProperty("User-Agent", "Mozilla/5.0")
+            from?.let { c.setRequestProperty("Referer", it) }
             c.setRequestProperty("Accept", "image/*,*/*") // else Reddit answers with a web page around it
             if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
             val type = c.contentType.orEmpty().substringBefore(';').trim()
-            if (!type.startsWith("image/") && !type.startsWith("video/")) throw IOException("사진이 아닌 응답")
-            val out = File(dir, "$name.${extension(type)}")
+            val untold = type.isEmpty() || type.endsWith("/octet-stream")
+            if (!untold && !type.startsWith("image/") && !type.startsWith("video/")) throw IOException("사진이 아닌 응답")
+            val out = File(dir, "$name.${if (untold) "jpg" else extension(type)}")
             var done = 0L
             var whole = false
             try {
@@ -126,6 +144,10 @@ object Photos {
                     }
                 }
                 if (c.contentLengthLong > 0 && done != c.contentLengthLong) throw IOException("연결이 끊겼습니다")
+                if (untold) {
+                    val real = kind(out) ?: throw IOException("사진이 아닌 응답")
+                    if (real != "jpg") { val to = File(dir, "$name.$real"); if (!out.renameTo(to)) throw IOException("저장하지 못했습니다"); whole = true; return to }
+                }
                 whole = true
                 return out
             } finally { if (!whole) out.delete() }

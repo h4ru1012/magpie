@@ -3,7 +3,7 @@ package com.h4ru.magpie.desktop
 import com.h4ru.magpie.Gallery
 import com.h4ru.magpie.Pages
 import com.h4ru.magpie.Photos
-import com.h4ru.magpie.Threads
+import com.h4ru.magpie.Posts
 import com.h4ru.magpie.TweetParser
 import com.h4ru.magpie.Ytdlp
 import com.h4ru.magpie.Updates
@@ -100,30 +100,30 @@ object Engine {
         // yt-dlp rewrites the cookie file it is given, so every download gets its own copy.
         val jar = File(Paths.work, "${Paths.runName()}.cookies")
         try {
-            val threads = if (Threads.isHere(url)) withContext(Dispatchers.IO) { Threads.load(url, want.height) } else null
-            threads?.info?.let { listener.title("@${it.author}  ${it.title}") }
+            val post = withContext(Dispatchers.IO) { Posts.load(url, want.height, sound) }
+            post?.let { listener.title(it.title) }
             val login = Login.forUrl(url)
             val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { useLogin && it.isFile }?.let { Paths.privately(jar, it.readBytes()) }
             jar.deleteOnExit() // closing the app does not come to the finally below
             val cmd = buildList {
                 add(Tools.ytdlp.path)
-                addAll(Ytdlp.options(want, File(work, (threads?.let(Threads::name) ?: "%(extractor_key)s_%(id).60s") + "_%(autonumber)s.%(ext)s").path, live))
+                addAll(Ytdlp.options(want, File(work, (post?.name ?: "%(extractor_key)s_%(id).60s") + "_%(autonumber)s.%(ext)s").path, live))
                 if (!sound && Photos.inPages(url)) add("--dump-pages")
                 Tools.ffmpeg?.let { add("--ffmpeg-location"); add(it.path) }
                 if (Tools.quickjs.isFile) { add("--js-runtimes"); add("quickjs:${Tools.quickjs.path}") }
                 addAll(account(cookies, useLogin))
                 add("--encoding"); add("utf-8")
                 add("--")
-                addAll(threads?.videos ?: listOf(url))
+                addAll(post?.videos ?: listOf(url))
             }
             val pages = Pages()
             val infos = java.util.concurrent.ConcurrentHashMap<String, Info>()
-            val (code, output) = if (threads?.videos?.isEmpty() == true) 0 to "" else run(cmd, { p -> if (live) listener.recording { kill(p) } }) { line ->
+            val (code, output) = if (post?.videos?.isEmpty() == true) 0 to "" else run(cmd, { p -> if (live) listener.recording { kill(p) } }) { line ->
                 if (pages.take(line)) return@run false
                 if (Ytdlp.more(line)) listener.cut(Ytdlp.MOST)
                 if (live) Ytdlp.recorded(line)?.let { listener.state("녹화 중 $it"); return@run false }
                 when (val l = Ytdlp.read(line)) {
-                    is Ytdlp.Line.Title -> if (threads == null) listener.title(l.text)
+                    is Ytdlp.Line.Title -> if (post == null) listener.title(l.text)
                     Ytdlp.Line.Merging -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
                     Ytdlp.Line.Extracting -> { listener.state("소리만 꺼내는 중"); listener.progress(null) }
                     is Ytdlp.Line.About -> { infos[l.number] = l.info; return@run false }
@@ -152,17 +152,17 @@ object Engine {
                 Ffmpeg.run(args).let { (c, o) -> if (c != 0) System.err.println(o); c }
             }
             if (live && finished(work).isNotEmpty()) return save(url, id, infos, want, work, had, listener, false)
-            val photos = threads?.photos?.takeIf { !sound } ?: Photos.find(pages.all, url)
-            val about = threads?.info ?: Photos.about(pages.all, url)
-            if (about != null && (threads != null || TweetParser.tweetId(url) != null)) infos.clear() // its title has the name in it once more
+            val photos = post?.photos?.takeIf { !sound } ?: Photos.find(pages.all, url)
+            val about = post?.info ?: Photos.about(pages.all, url)
+            if (about != null && (post != null || TweetParser.tweetId(url) != null)) infos.clear() // its title has the name in it once more
             val ok = code == 0 || photos.isNotEmpty() && Ytdlp.noVideo(output)
             var partial = !ok
             if (photos.isNotEmpty() && (ok || useLogin)) {
-                val name = threads?.let(Threads::name) ?: TweetParser.tweetId(url)?.let { "Twitter_$it" } ?: ("Reddit_" + (Regex("comments/(\\w+)").find(url)?.groupValues?.get(1) ?: id.take(8)))
+                val name = post?.name ?: TweetParser.tweetId(url)?.let { "Twitter_$it" } ?: ("Reddit_" + (Regex("comments/(\\w+)").find(url)?.groupValues?.get(1) ?: id.take(8)))
                 val job = currentCoroutineContext()[Job]
                 withContext(Dispatchers.IO) {
                     try {
-                        val got = Photos.fetch(photos, work, name, { job?.ensureActive() }) { listener.state(if (photos.size == 1) "사진 받는 중" else "사진 받는 중 $it/${photos.size}") }
+                        val got = Photos.fetch(photos, work, name, { job?.ensureActive() }, post?.info?.url) { listener.state(if (photos.size == 1) "사진 받는 중" else "사진 받는 중 $it/${photos.size}") }
                         if (got.size < photos.size) partial = true
                     } catch (e: IOException) {
                         if (ok && finished(work).isEmpty()) throw DownloadException(e.message ?: "사진을 받지 못했습니다")
@@ -174,7 +174,7 @@ object Engine {
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
-            if (!sound && threads == null && photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
+            if (!sound && post == null && photos.isEmpty() && Gallery.after(ok, output, url, linked)) {
                 val why = try {
                     val r = gallery(linked ?: url, ok, want.rate, account(cookies, useLogin), work, listener, login?.label.takeIf { linked == null }) { name, i -> if (about == null) infos[name] = i }
                     partial = r.partial

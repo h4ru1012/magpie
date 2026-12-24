@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.h4ru.magpie.Folders
 import com.h4ru.magpie.Links
 import com.h4ru.magpie.Listing
-import com.h4ru.magpie.Threads
+import com.h4ru.magpie.Posts
 import com.h4ru.magpie.TweetParser
 import com.h4ru.magpie.Naming
 import com.h4ru.magpie.Sieve
@@ -107,7 +107,7 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
 
     LaunchedEffect(url) {
         // X: nothing to learn that would be worth another question to it.
-        val u = url?.takeIf { TweetParser.tweetId(it) == null && !Threads.isHere(it) } ?: return@LaunchedEffect
+        val u = url?.takeIf { TweetParser.tweetId(it) == null && !Posts.isHere(it) } ?: return@LaunchedEffect
         looking = true
         why = null
         try {

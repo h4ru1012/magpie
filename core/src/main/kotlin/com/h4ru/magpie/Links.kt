@@ -77,7 +77,7 @@ object Links {
     /** The same for two links to one post, however they were shared. */
     fun key(url: String): String {
         TweetParser.tweetId(url)?.let { return "x:$it" }
-        Threads.code(url)?.let { return "threads:$it" }
+        Posts.key(url)?.let { return it }
         YOUTUBE.find(url)?.let { return "youtube:${it.groupValues[1]}" }
         val host = host(url)?.removePrefix("www.")?.removePrefix("m.")?.removePrefix("old.") ?: return url
         val rest = url.substringAfter("://").dropWhile { it !in "/?#" }.substringBefore('#')

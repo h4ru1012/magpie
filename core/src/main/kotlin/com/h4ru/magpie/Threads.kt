@@ -1,8 +1,5 @@
 package com.h4ru.magpie
 
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -14,8 +11,6 @@ import org.json.JSONObject
  * its media as JSON. Photos are fetched like those of other sites, videos by yt-dlp from their own address.
  */
 object Threads {
-    class Post(val info: Info, val videos: List<String>, val photos: List<String>)
-
     private val POST = Regex("""https?://(?:www\.)?threads\.(?:net|com)/(?:@[^/?#]+/post|t)/([\w-]+)(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
 
     /** The post's own part of its address. */
@@ -23,32 +18,10 @@ object Threads {
 
     fun isHere(url: String) = Links.host(url)?.let(Links::domain) == "threads.com"
 
-    /** The working name of the post's files. */
-    fun name(post: Post) = "Threads_${post.info.id}"
-
     /** Blocks. [height]: the largest wanted. */
     fun load(url: String, height: Int?): Post {
         val code = code(url) ?: throw DownloadException("Threads는 글 링크만 받을 수 있습니다. 계정 전체는 받지 못합니다")
-        val page = try { page("https://www.threads.com/t/$code") } catch (e: IOException) { throw DownloadException("${Ytdlp.OFFLINE} (${e.message})") }
-        return read(page, code, height) ?: throw DownloadException("Threads에서 글을 읽지 못했습니다. 지워졌거나 로그인해야 보이는 글일 수 있습니다")
-    }
-
-    private fun page(url: String): String {
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.connectTimeout = 15_000
-            c.readTimeout = 20_000
-            c.setRequestProperty("User-Agent", "Mozilla/5.0")
-            // Without all of these the page comes empty and gets its posts with scripts.
-            for ((name, value) in listOf("Accept" to "text/html", "Sec-Fetch-Mode" to "navigate", "Sec-Fetch-Dest" to "document", "Sec-Fetch-Site" to "none")) c.setRequestProperty(name, value)
-            when (val code = c.responseCode) {
-                200 -> {}
-                404, 410 -> throw DownloadException("지워진 글입니다")
-                429 -> throw DownloadException("Threads가 요청이 너무 많다고 합니다. 잠시 뒤 다시 시도해 주세요")
-                else -> throw IOException("HTTP $code")
-            }
-            return c.inputStream.use { it.readBytes() }.toString(Charsets.UTF_8)
-        } finally { c.disconnect() }
+        return read(Posts.page("https://www.threads.com/t/$code", site = "Threads"), code, height) ?: throw DownloadException("Threads에서 글을 읽지 못했습니다. 지워졌거나 로그인해야 보이는 글일 수 있습니다")
     }
 
     /** Null when the post is not in [html]. The page also has answers and other posts. */
@@ -64,7 +37,7 @@ object Threads {
         val who = post.optJSONObject("user")?.optString("username").orEmpty()
         val day = post.optLong("taken_at").takeIf { it > 0 }?.let { Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.BASIC_ISO_DATE).take(8) }.orEmpty()
         val url = if (who.isEmpty()) "https://www.threads.com/t/$code" else "https://www.threads.com/@$who/post/$code"
-        return Post(Info("Threads", code, text.lineSequence().first(), who, day, text, url), videos, photos)
+        return Post("Threads_$code", Info("Threads", code, text.lineSequence().first(), who, day, text, url), videos, photos)
     }
 
     private fun find(o: Any?, code: String): JSONObject? = when (o) {
