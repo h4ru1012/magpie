@@ -63,6 +63,11 @@ class Phone private constructor(private val app: Context) : Host {
     /** The screen, while there is one. */
     var screen: MainActivity? = null
 
+    /** How many of the app's own pages are shown. While one gives way to another it is never 0. */
+    private var pages = 0
+    fun shown() { pages++ }
+    fun gone() { if (--pages == 0) screen?.leave() }
+
     /** The folder the user chose, as Android's address of it. */
     var tree by mutableStateOf(settings.getString(TREE, null)?.let(Uri::parse))
         private set

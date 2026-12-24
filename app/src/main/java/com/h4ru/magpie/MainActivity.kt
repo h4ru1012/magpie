@@ -58,7 +58,10 @@ class MainActivity : ComponentActivity() {
     var seen = false
         private set
     private var locked by mutableStateOf(true)
+    /** When the user went to pick a file or folder for the app, 0 if not. */
     private var left = 0L
+    private var picking = false
+    private var unlocking = false
     /** Whether to ask by itself: once for each time it locks, or refusing would only bring the question back. */
     private var asks = true
     private var pasting = false
@@ -91,12 +94,29 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         seen = true
-        if (left > 0 && SystemClock.elapsedRealtime() - left > 30_000) { locked = true; asks = true }
+        phone.shown()
+        if (left > 0 && SystemClock.elapsedRealtime() - left > 30_000) lock()
+        left = 0
+    }
+
+    private fun lock() { locked = true; asks = true }
+
+    /** The user went out of the app. One who only picks a folder for it has a moment to come back. */
+    fun leave() {
+        // Android 10 asks for the phone's code on a page of its own.
+        if (unlocking && Build.VERSION.SDK_INT < 30) return
+        if (picking) left = SystemClock.elapsedRealtime() else lock()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
+        if (requestCode >= 0) picking = true
     }
 
     override fun onStop() {
         seen = false
-        left = SystemClock.elapsedRealtime()
+        phone.gone()
         phone.plan()
         super.onStop()
     }
@@ -115,8 +135,10 @@ class MainActivity : ComponentActivity() {
         val prompt = BiometricPrompt.Builder(this).setTitle(getString(R.string.app_name))
         if (Build.VERSION.SDK_INT >= 30) prompt.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
         else @Suppress("DEPRECATION") prompt.setDeviceCredentialAllowed(true)
+        unlocking = true
         prompt.build().authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = then()
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { unlocking = false; then() }
+            override fun onAuthenticationError(code: Int, text: CharSequence) { unlocking = false }
         })
     }
 
@@ -157,6 +179,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        picking = false
         refreshLogins()
         phone.lib.logins.check()
         if (phone.lib.prefs.lock && locked && asks) { asks = false; unlock { locked = false } }
@@ -220,7 +243,7 @@ class MainActivity : ComponentActivity() {
                 if (phone.tree != null) SettingRow("저장 폴더 기본으로 되돌리기") { phone.chooseTree(null) }
                 SettingTitle("비공개")
                 SettingSwitch("비공개로 받기", "갤러리와 다른 앱에 보이지 않습니다. 앱을 지우면 함께 사라집니다", prefs.want.hidden) { prefs.want = prefs.want.copy(hidden = !prefs.want.hidden) }
-                SettingSwitch("앱 잠금", "지문이나 화면 잠금으로 엽니다", prefs.lock) {
+                SettingSwitch("앱 잠금", "앱을 나가면 바로 잠기고, 지문이나 화면 잠금으로 엽니다", prefs.lock) {
                     if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) toast("먼저 휴대폰에 화면 잠금을 설정해 주세요")
                     else unlock { prefs.lock = !prefs.lock; locked = false; guard() }
                 }

@@ -26,6 +26,9 @@ class WebActivity : ComponentActivity() {
     private var finishing = false
 
     @SuppressLint("SetJavaScriptEnabled")
+    override fun onStart() { super.onStart(); Phone.get(this).shown() }
+    override fun onStop() { Phone.get(this).gone(); super.onStop() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
