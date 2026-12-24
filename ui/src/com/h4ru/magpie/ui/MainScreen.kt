@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.h4ru.magpie.Kind
+import com.h4ru.magpie.Links
 import com.h4ru.magpie.kindOf
 
 /** What the main screen shows besides the list. Outside the screen, because Android's back button works on it. */
@@ -100,6 +101,9 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
     val p = LocalPalette.current
     fun submit(ask: Boolean = lib.prefs.ask) { if (lib.offer(link, ask)) { link = ""; message = null } else message = "링크를 찾지 못했습니다" }
 
+    /** [new] is what the field holds after [text] was put in. */
+    fun put(new: String, text: String) { message = if (new == link && new.isNotEmpty() && text != link) "이미 넣은 링크입니다" else null; link = new }
+
     LaunchedEffect(Unit) { lib.logins.check() }
     val shown = lib.prefs.sort.of(if (shell.filter.on) lib.items.filter(shell.filter::has) else lib.items)
     Box(Modifier.fillMaxSize()) {
@@ -129,13 +133,22 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
             }
             notes()
             message?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = p.bad, fontSize = 13.sp) }
-            LinkBar(link, { link = it; message = null }, if (lib.prefs.want.sound) "링크 (소리만)" else "링크", if (pasteStarts) "붙여넣고 받기" else "붙여넣기", {
-                lib.host.paste()?.let { link = it; if (pasteStarts) submit() }
+            val count = remember(link) { Links.count(link) }
+            if (count > 1) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("링크 ${count}개", Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                TextButton({ link = ""; message = null }) { Text("모두 지우기", color = p.muted, fontSize = 13.sp) }
+            }
+            LinkBar(link, { put(Links.typed(link, it), it) }, if (lib.prefs.want.sound) "링크 (소리만)" else "링크", if (pasteStarts) "붙여넣고 받기" else "붙여넣기", {
+                lib.host.paste()?.let { t ->
+                    if (Links.first(link) != null && Links.first(t) == null) message = "복사한 링크가 없습니다"
+                    else { put(Links.add(link, t), t); if (pasteStarts) submit() }
+                }
             }, { submit(true) }, { submit() })
         }
         shell.viewing?.let { (item, index) -> key(item) { Viewer(lib, shown, item, index) { shell.viewing = null } } }
     }
 
+    lib.found?.let { found -> key(found) { FoundDialog(lib, found) } }
     lib.asking.let { asking -> if (asking.isNotEmpty()) key(asking) { WantDialog(lib, asking, lib::asked) { links, w -> lib.asked(); lib.take(links, w) } } }
     lib.again?.let { (links, want) ->
         Ask("전에 받은 링크입니다", if (links.size == 1) "파일이 아직 있습니다. 하나 더 받을까요?" else "${links.size}개는 전에 받았고 파일이 아직 있습니다. 하나씩 더 받을까요?", "다시 받기", lib::answered) { lib.answered(); lib.add(links, want) }

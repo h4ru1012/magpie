@@ -250,13 +250,27 @@ class Library(val host: Host) {
 
     /** False when there is no link in [text]. */
     fun offer(text: String, ask: Boolean = prefs.ask): Boolean {
-        val links = Links.list(text)
-        if (links.isEmpty()) return false
+        if (Links.onlyLinks(text)) return Links.list(text).also { get(it, ask) }.isNotEmpty()
+        val found = Links.found(text)
+        if (found.size > 1) synchronized(this) { if (found to ask !in finds) finds = finds + (found to ask) } else get(found.map { it.url }, ask)
+        return found.isNotEmpty()
+    }
+
+    /** Links in a text with other words, for the user to choose from. */
+    val found get() = finds.firstOrNull()?.first
+    private var finds by mutableStateOf<List<Pair<List<Links.Found>, Boolean>>>(emptyList())
+
+    /** The user's answer to [found]. */
+    fun chosen(links: List<String>) {
+        val ask = synchronized(this) { finds.firstOrNull()?.second.also { finds = finds.drop(1) } } ?: return
+        get(links, ask)
+    }
+
+    private fun get(links: List<String>, ask: Boolean) {
         // A whole account is never downloaded without asking what of it, whatever came along with it.
         val (lists, posts) = links.partition(Links::isList)
         if (posts.isNotEmpty()) { if (ask) ask(posts) else take(posts, prefs.want) }
         lists.forEach { ask(listOf(it)) }
-        return true
     }
 
     /** Downloads what is new of [links] and asks about the rest. */

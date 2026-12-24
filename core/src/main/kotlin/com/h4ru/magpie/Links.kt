@@ -30,9 +30,45 @@ object Links {
      * What to download from [text]: every link when it is a plain list of links. In a sentence only the
      * first counts, because apps add links of their own to what they share.
      */
-    fun list(text: String): List<String> {
-        val all = all(text).distinct()
-        return if (URL.replace(text, "").none(Char::isLetter)) all else all.take(1)
+    fun list(text: String): List<String> = all(text).distinct().let { if (onlyLinks(text)) it else it.take(1) }
+
+    fun onlyLinks(text: String) = URL.replace(text, "").none(Char::isLetter)
+
+    /** A link in a text, and the [words] before it, which may tell what it is. */
+    data class Found(val url: String, val words: String)
+
+    /** Every link in a text for the user to choose from, without those that can hardly be a post. */
+    fun found(text: String): List<Found> {
+        var end = 0
+        val all = URL.findAll(text).mapNotNull { m ->
+            val words = text.substring(end, m.range.first).replace(SPACE, " ").trim().trimEnd(' ', '(', '[', ':', '-')
+            val url = bare(m.value)
+            end = m.range.first + url.length
+            if (host(url) == null) null else Found(url, if (words.none(Char::isLetter)) "" else words.takeLast(80))
+        }.distinctBy { key(it.url) }.toList()
+        return all.filter { !ASIDE.matches(plain(it.url)) }.ifEmpty { all }
+    }
+
+    /** How many links [text] holds. */
+    fun count(text: String) = if (onlyLinks(text)) all(text).distinct().size else found(text).size
+
+    private val SPACE = Regex("""\s+""")
+    /** A site's front page, or an app that a shared text advertises. */
+    private val ASIDE = Regex("""[^/?#]+/?|(?:play\.google|apps\.apple)\.com/.*|tiktok\.com/tiktoklite.*""", RegexOption.IGNORE_CASE)
+
+    /** [text] with what was pasted after it. The same [text] when it had all the links already. */
+    fun add(text: String, pasted: String): String {
+        val more = pasted.replace(SPACE, " ").trim()
+        val old = all(text).map(::key).toSet()
+        if (old.isEmpty()) return more
+        return if (all(more).all { key(it) in old }) text else text.trimEnd() + " " + more
+    }
+
+    /** What the field holds after the user changed it from [old] to [new]: a link pasted right behind another gets a space before it. */
+    fun typed(old: String, new: String): String {
+        if (!new.startsWith(old) || old.isEmpty() || old.last().isWhitespace() || old.last() == '=' || first(old) == null) return new
+        val more = new.substring(old.length)
+        return if (first(more) != null && more.startsWith("http", true)) add(old, more) else new
     }
 
     private val YOUTUBE = Regex("""(?:youtu\.be/|youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/))([\w-]{11})""", RegexOption.IGNORE_CASE)

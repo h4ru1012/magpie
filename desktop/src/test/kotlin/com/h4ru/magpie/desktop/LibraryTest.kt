@@ -381,4 +381,18 @@ class LibraryTest {
         render(80).let { assertEquals(listOf(green, green, green), listOf(20, 180, 380).map(it)) }
         scene.close()
     }
+
+    @Test fun linksAmongWordsAreChosen() {
+        val lib = Library(Fake())
+        assertTrue(lib.offer("이거 https://a.com/1 저거 https://b.com/2 요거 https://c.com/3", false))
+        assertTrue(lib.items.isEmpty())
+        assertEquals(listOf("이거", "저거", "요거"), lib.found?.map { it.words })
+        lib.chosen(listOf("https://a.com/1", "https://c.com/3"))
+        assertNull(lib.found)
+        assertEquals(setOf("https://a.com/1", "https://c.com/3"), lib.items.map { it.url }.toSet())
+        assertTrue(lib.offer("하나뿐 https://d.com/4 앱 https://play.google.com/store/apps/x", false))
+        assertNull(lib.found)
+        assertEquals(3, lib.items.size)
+        assertTrue(!lib.offer("없음"))
+    }
 }

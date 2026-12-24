@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -312,8 +313,7 @@ private fun StraysDialog(lib: Library, onClose: () -> Unit) {
             else LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 item { Text("목록에 없는 파일이 ${all.size}개 있습니다. 고른 것을 목록에 넣습니다. 파일은 그대로 둡니다.", Modifier.padding(bottom = 8.dp), fontSize = 14.sp) }
                 items(all, key = { it.at }) { f ->
-                    Row(Modifier.fillMaxWidth().clickable { on = if (f in on) on - f else on + f }.padding(vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                        Icon(Icons.Check, if (f in on) "고름" else "고르지 않음", Modifier.size(18.dp), tint = if (f in on) p.good else p.track)
+                    CheckRow(f in on, { on = if (f in on) on - f else on + f }) {
                         Text(f.name, Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         Text(sizeText(f.bytes), color = p.muted, fontSize = 12.sp)
                     }
@@ -326,6 +326,45 @@ private fun StraysDialog(lib: Library, onClose: () -> Unit) {
             if (all.isNotEmpty()) TextButton({ on = if (on.isEmpty()) found.orEmpty().toSet() else emptySet() }) { Text(if (on.isEmpty()) "모두 고르기" else "모두 풀기") }
         },
     )
+}
+
+/** The links of a text that has other words in it, of which the user takes some. */
+@Composable
+internal fun FoundDialog(lib: Library, found: List<Links.Found>) {
+    val p = LocalPalette.current
+    val had = remember { found.map { it.url }.filter { lib.has(it) }.toSet() }
+    var on by remember { mutableStateOf(found.map { it.url }.toSet() - had) }
+    AlertDialog(
+        { lib.chosen(emptyList()) }, containerColor = p.back,
+        title = { Text("링크 ${found.size}개를 찾았습니다", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(found, key = { it.url }) { f ->
+                    CheckRow(f.url in on, { on = if (f.url in on) on - f.url else on + f.url }) {
+                        Column(Modifier.weight(1f)) {
+                            if (f.words.isNotEmpty()) Text(f.words, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(f.url.substringAfter("://").removePrefix("www."), color = if (f.words.isEmpty()) p.text else p.muted, fontSize = if (f.words.isEmpty()) 13.sp else 12.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                            if (f.url in had) Text("전에 받음", color = p.muted, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ lib.chosen(found.map { it.url }.filter(on::contains)) }, enabled = on.isNotEmpty()) { Text("${on.size}개 받기", fontWeight = FontWeight.Bold) } },
+        dismissButton = {
+            TextButton({ lib.chosen(emptyList()) }) { Text("취소") }
+            TextButton({ on = if (on.isEmpty()) found.map { it.url }.toSet() else emptySet() }) { Text(if (on.isEmpty()) "모두 고르기" else "모두 풀기") }
+        },
+    )
+}
+
+@Composable
+private fun CheckRow(on: Boolean, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Icon(Icons.Check, if (on) "고름" else "고르지 않음", Modifier.size(18.dp), tint = if (on) p.good else p.track)
+        content()
+    }
 }
 
 /** Settings, list and subscriptions, without logins and files. */

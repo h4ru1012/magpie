@@ -78,4 +78,26 @@ class LinksTest {
         for (s in listOf("pe.kr", "blogspot.com", "co.kr", "c.kawasaki.jp")) assertTrue(s, Links.shared(s))
         for (s in listOf("a.pe.kr", "naver.com", "city.kawasaki.jp")) assertFalse(s, Links.shared(s))
     }
+
+    @Test fun linksInAText() {
+        val text = "[까치] 이 영상 봐 https://youtu.be/aqz-KE-bpKQ 그리고\n사진 (https://x.com/a/status/604341487988576256), 다시 https://youtu.be/aqz-KE-bpKQ?si=x\nhttps://a.com/1 앱 받기 https://play.google.com/store/apps/x https://a.com/"
+        assertEquals(listOf(
+            Links.Found("https://youtu.be/aqz-KE-bpKQ", "[까치] 이 영상 봐"), Links.Found("https://x.com/a/status/604341487988576256", "그리고 사진"), Links.Found("https://a.com/1", ""),
+        ), Links.found(text))
+        assertEquals(3, Links.count(text))
+        assertEquals(listOf("https://a.com/"), Links.found("여기 https://a.com/").map { it.url })
+    }
+
+    @Test fun pastedLinksGather() {
+        val a = "https://a.com/1"; val b = "https://b.com/2"
+        assertEquals(a, Links.add("", " $a\n"))
+        assertEquals(b, Links.add("찾던 말", b))
+        assertEquals("$a $b", Links.add(a, b))
+        assertEquals("$a $b", Links.add("$a $b", "$b?utm_source=x"))
+        assertEquals("$a $b", Links.typed(a, a + b))
+        assertEquals(a, Links.typed(a, a + a))
+        assertEquals("$a $b", Links.typed("$a ", "$a $b"))
+        assertEquals(a + "x", Links.typed(a, a + "x"))
+        assertEquals("https://a.com/?u=$b", Links.typed("https://a.com/?u=", "https://a.com/?u=$b"))
+    }
 }

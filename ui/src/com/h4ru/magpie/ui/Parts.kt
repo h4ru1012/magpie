@@ -56,7 +56,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -131,8 +133,11 @@ fun Field(
     height: Int = 52, action: ImeAction = ImeAction.Go, onAction: () -> Unit = {}, trailing: @Composable () -> Unit = {},
 ) {
     val p = LocalPalette.current
+    // What is put in from outside leaves the cursor behind it, or the next link would be pasted into the middle.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
     BasicTextField(
-        value, onChange, modifier.height(height.dp), singleLine = true,
+        field, { new -> val changed = new.text != field.text; field = new; if (changed) onChange(new.text) }, modifier.height(height.dp), singleLine = true,
         textStyle = TextStyle(color = p.text, fontSize = 15.sp), cursorBrush = SolidColor(p.text),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = action),
         keyboardActions = KeyboardActions { onAction() },
