@@ -62,8 +62,10 @@ class SiteEngine(context: Context) {
         quit(id) // of an app that was ended
         val cookies = File(app.work, "$id.cookies")
         try {
-            val request = YoutubeDLRequest(url)
-            for ((option, argument) in Ytdlp.pairs(Ytdlp.options(want, "${work.absolutePath}/%(extractor_key)s_%(id).60s_%(autonumber)s.%(ext)s", live))) {
+            val threads = if (Threads.isHere(url)) withContext(Dispatchers.IO) { Threads.load(url, want.height) } else null
+            threads?.info?.let { listener.title("@${it.author}  ${it.title}") }
+            val request = YoutubeDLRequest(threads?.videos ?: listOf(url))
+            for ((option, argument) in Ytdlp.pairs(Ytdlp.options(want, "${work.absolutePath}/${threads?.let(Threads::name) ?: "%(extractor_key)s_%(id).60s"}_%(autonumber)s.%(ext)s", live))) {
                 if (argument == null) request.addOption(option) else request.addOption(option, argument)
             }
             if (useLogin) writeCookies(url, cookies)?.let { request.addOption("--cookies", it.absolutePath) }
@@ -79,7 +81,7 @@ class SiteEngine(context: Context) {
             var last = "" // what it complained of while recording
             if (live) listener.recording { stopped = true; quit(id) }
             try {
-                runInterruptible(Dispatchers.IO) {
+                if (threads?.videos?.isEmpty() != true) runInterruptible(Dispatchers.IO) {
                     // ffmpeg tells how long the recording is where errors go.
                     YoutubeDL.getInstance().execute(request, id, live) { percent, _, line ->
                         if (pages.take(line)) return@execute
@@ -93,6 +95,7 @@ class SiteEngine(context: Context) {
                                 if (l.left > app.noBackupFilesDir.usableSpace) { tooBig = l.total; quit(id) }
                                 report(line, percent, listener)
                             }
+                            is Ytdlp.Line.Title -> if (threads == null) listener.title(l.text)
                             else -> report(line, percent, listener)
                         }
                     }
@@ -107,8 +110,8 @@ class SiteEngine(context: Context) {
             }
             listener.recording(null)
             listener.progress(null)
-            val about = Photos.about(pages.all, url)
-            if (about != null && TweetParser.tweetId(url) != null) infos.clear() // its title has the name in it once more
+            val about = threads?.info ?: Photos.about(pages.all, url)
+            if (about != null && (threads != null || TweetParser.tweetId(url) != null)) infos.clear() // its title has the name in it once more
             val other = about ?: Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url)
             suspend fun keep(found: List<File>) {
                 val files = if (want.pick && found.size > 1) listener.choose(found) else found
@@ -136,11 +139,11 @@ class SiteEngine(context: Context) {
             // The video is worth more than its subtitles.
             error?.let { if (want.subs && Ytdlp.extrasFailed(it)) return attempt(url, want.copy(subs = false), useLogin, listener, folder, store) }
 
-            val photos = Photos.find(pages.all, url)
+            val photos = threads?.photos?.takeIf { !sound } ?: Photos.find(pages.all, url)
             val ok = error == null || photos.isNotEmpty() && Ytdlp.noVideo(error)
             var partial = !ok
             if (photos.isNotEmpty()) {
-                val name = "Reddit_" + (Regex("comments/(\\w+)").find(url)?.groupValues?.get(1) ?: id.take(8))
+                val name = threads?.let(Threads::name) ?: ("Reddit_" + (Regex("comments/(\\w+)").find(url)?.groupValues?.get(1) ?: id.take(8)))
                 val job = currentCoroutineContext()[Job]
                 try {
                     val got = runInterruptible(Dispatchers.IO) {
@@ -157,7 +160,7 @@ class SiteEngine(context: Context) {
             val site = Site.of(url)?.label ?: "X".takeIf { TweetParser.tweetId(url) != null }
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
-            if (!sound && !live && photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url, linked)) {
+            if (!sound && !live && threads == null && photos.isEmpty() && Gallery.after(ok, error.orEmpty(), url, linked)) {
                 listener.state("사진 찾는 중")
                 var count = 0
                 var here: Info? = null // of the file that comes next

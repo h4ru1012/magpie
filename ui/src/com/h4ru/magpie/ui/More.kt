@@ -40,6 +40,7 @@ import com.h4ru.magpie.Links
 import com.h4ru.magpie.Listing
 import com.h4ru.magpie.Naming
 import com.h4ru.magpie.Sieve
+import com.h4ru.magpie.Threads
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.Ytdlp
 import kotlinx.coroutines.CancellationException
@@ -53,6 +54,7 @@ import org.json.JSONObject
 
 /** What is behind [url]. Throws with the reason when nothing can be told. */
 suspend fun Library.list(url: String, most: Int): Listing {
+    if (Threads.isHere(url)) throw DownloadException("Threads는 글 링크만 받을 수 있습니다. 계정 전체는 받지 못합니다")
     if (Links.galleryOnly(url)) return gallery(url, most)
     val said = host.ask(url, Listing.options(most))
     Listing.read(said)?.let { return it }

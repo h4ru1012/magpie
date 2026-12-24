@@ -77,6 +77,7 @@ object Links {
     /** The same for two links to one post, however they were shared. */
     fun key(url: String): String {
         TweetParser.tweetId(url)?.let { return "x:$it" }
+        Threads.code(url)?.let { return "threads:$it" }
         YOUTUBE.find(url)?.let { return "youtube:${it.groupValues[1]}" }
         val host = host(url)?.removePrefix("www.")?.removePrefix("m.")?.removePrefix("old.") ?: return url
         val rest = url.substringAfter("://").dropWhile { it !in "/?#" }.substringBefore('#')
@@ -137,6 +138,7 @@ object Links {
     private val SHORT = mapOf(
         "youtu.be" to "youtube.com", "redd.it" to "reddit.com", "fb.watch" to "facebook.com", "instagr.am" to "instagram.com",
         "pin.it" to "pinterest.com", "dai.ly" to "dailymotion.com", "flic.kr" to "flickr.com", "b23.tv" to "bilibili.com", "nico.ms" to "nicovideo.jp",
+        "threads.net" to "threads.com",
     )
 
     /** The site's own host for a short address, any other [host] as it is. */
