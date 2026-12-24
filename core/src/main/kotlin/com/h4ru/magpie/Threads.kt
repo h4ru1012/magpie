@@ -13,6 +13,11 @@ import org.json.JSONObject
 object Threads {
     private val POST = Regex("""https?://(?:www\.)?threads\.(?:net|com)/(?:@[^/?#]+/post|t)/([\w-]+)(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
 
+    /** What the app's own share button gives. It tells nothing of the post and leads to its address. */
+    private val SHARED = Regex("""https?://(?:www\.)?threads\.(?:net|com)/share/[\w-]+/?(?:[?#].*)?""", RegexOption.IGNORE_CASE)
+
+    fun isShared(url: String) = SHARED.matches(url)
+
     /** The post's own part of its address. */
     fun code(url: String): String? = POST.matchEntire(url)?.groupValues?.get(1)
 
@@ -20,7 +25,9 @@ object Threads {
 
     /** Blocks. [height]: the largest wanted. */
     fun load(url: String, height: Int?): Post {
-        val code = code(url) ?: throw DownloadException("Threads는 글 링크만 받을 수 있습니다. 계정 전체는 받지 못합니다")
+        var at = url
+        for (i in 1..3) if (isShared(at)) at = Posts.moved(at, "Threads") ?: throw DownloadException("이 공유 링크로는 글을 찾지 못했습니다. 지워진 글일 수 있습니다")
+        val code = code(at) ?: throw DownloadException("Threads는 글 링크만 받을 수 있습니다. 계정 전체는 받지 못합니다")
         return read(Posts.page("https://www.threads.com/t/$code", site = "Threads"), code, height) ?: throw DownloadException("Threads에서 글을 읽지 못했습니다. 지워졌거나 로그인해야 보이는 글일 수 있습니다")
     }
 

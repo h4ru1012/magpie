@@ -19,7 +19,8 @@ enum class Site(val label: String, val domain: String, val login: String, val co
 }
 
 object Links {
-    private val URL = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+    /** A link pasted right behind another begins a new one, but one inside another's address (/https://, =https://) does not. */
+    private val URL = Regex("""https?://(?:(?!(?<=\w)https?://)[^\s<>"'])+""", RegexOption.IGNORE_CASE)
 
     /** Apps share a title and a link in one text, so take the first link out of it. */
     fun first(text: String): String? = all(text).firstOrNull()

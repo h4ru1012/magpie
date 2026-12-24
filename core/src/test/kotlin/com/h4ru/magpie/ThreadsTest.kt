@@ -37,4 +37,11 @@ class ThreadsTest {
         val words = Threads.read(page(post("B", """$none,"text_post_app_info":{"linked_inline_media":null}""")), "B", null)!!
         assertEquals(0, words.videos.size + words.photos.size)
     }
+
+    @Test fun sharedLinks() {
+        for (u in listOf("https://www.threads.com/share/DuhKUhwYT", "https://www.threads.com/share/GJEooepkL/?x=1")) {
+            assertEquals(true, Threads.isShared(u)); assertEquals(true, Threads.isHere(u)); assertNull(Threads.code(u))
+        }
+        assertEquals(false, Threads.isShared("https://www.threads.com/@share/post/DJDhoQfxb43"))
+    }
 }

@@ -29,15 +29,34 @@ object Posts {
         return post
     }
 
+    /** Where [url] leads to, null when it does not lead anywhere else. Blocks. */
+    internal fun moved(url: String, site: String): String? = try {
+        val c = open(url, "Mozilla/5.0")
+        try {
+            c.instanceFollowRedirects = false
+            when (c.responseCode) {
+                301, 302, 303, 307, 308 -> c.getHeaderField("Location")?.let { URL(URL(url), it).toString() }
+                429 -> throw busy(site)
+                in 500..599 -> throw IOException("HTTP ${c.responseCode}")
+                else -> null
+            }
+        } finally { c.disconnect() }
+    } catch (e: IOException) { throw DownloadException("${Ytdlp.OFFLINE} (${e.message})") }
+
+    private fun busy(site: String) = DownloadException("${site}에서 요청이 너무 많다고 합니다. 잠시 뒤 다시 시도해 주세요")
+
+    private fun open(url: String, agent: String) = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 15_000
+        readTimeout = 20_000
+        setRequestProperty("User-Agent", agent)
+        // Without all of these a Threads page comes empty and gets its posts with scripts.
+        for ((name, value) in listOf("Accept" to "text/html", "Accept-Language" to "ko,en;q=0.8", "Sec-Fetch-Mode" to "navigate", "Sec-Fetch-Dest" to "document", "Sec-Fetch-Site" to "none")) setRequestProperty(name, value)
+    }
+
     /** What a browser would be given at [url]. */
     internal fun page(url: String, agent: String = "Mozilla/5.0", site: String, moves: Int = 5): String = try {
-        val c = URL(url).openConnection() as HttpURLConnection
+        val c = open(url, agent)
         try {
-            c.connectTimeout = 15_000
-            c.readTimeout = 20_000
-            c.setRequestProperty("User-Agent", agent)
-            // Without all of these a Threads page comes empty and gets its posts with scripts.
-            for ((name, value) in listOf("Accept" to "text/html", "Accept-Language" to "ko,en;q=0.8", "Sec-Fetch-Mode" to "navigate", "Sec-Fetch-Dest" to "document", "Sec-Fetch-Site" to "none")) c.setRequestProperty(name, value)
             when (val code = c.responseCode) {
                 200 -> {}
                 // The older Java does not follow these by itself.
@@ -47,7 +66,7 @@ object Posts {
                 }
                 404, 410 -> throw DownloadException("지워졌거나 없는 글입니다")
                 401, 403 -> throw DownloadException("${site}에서 글을 보여 주지 않습니다. 로그인해야 보이는 글이거나 접속이 막혔을 수 있습니다")
-                429, 430 -> throw DownloadException("${site}에서 요청이 너무 많다고 합니다. 잠시 뒤 다시 시도해 주세요")
+                429, 430 -> throw busy(site)
                 else -> throw IOException("HTTP $code")
             }
             val bytes = c.inputStream.use { it.readBytes() }

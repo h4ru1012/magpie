@@ -100,4 +100,12 @@ class LinksTest {
         assertEquals(a + "x", Links.typed(a, a + "x"))
         assertEquals("https://a.com/?u=$b", Links.typed("https://a.com/?u=", "https://a.com/?u=$b"))
     }
+
+    @Test fun linksWithoutSpaceBetween() {
+        val a = "https://www.threads.com/share/DuhKUhwYT"
+        val b = "https://www.threads.com/share/GJEooepkL"
+        assertEquals(listOf(a, b), Links.list(a + b))
+        assertEquals(listOf(a, b), Links.found("$a$b 이거").map { it.url })
+        for (u in listOf("https://web.archive.org/web/2020/https://a.com/b", "https://a.com/?u=https://b.com/c")) assertEquals(listOf(u), Links.all(u))
+    }
 }
