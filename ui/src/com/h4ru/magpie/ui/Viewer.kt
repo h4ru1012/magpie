@@ -24,6 +24,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -132,7 +133,9 @@ private fun Zoom(picture: ImageBitmap, name: String, front: Boolean, onZoom: (Bo
         scale = new
         shift = Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y))
     }
-    LaunchedEffect(front) { if (!front && scale > 1f) { scale = 1f; shift = Offset.Zero } }
+    LaunchedEffect(front) { if (!front && scale > 1f) { scale = 1f; shift = Offset.Zero; onZoom(false) } }
+    // The page may be gone before it hears that it is no longer in front.
+    DisposableEffect(Unit) { onDispose { if (scale > 1f) onZoom(false) } }
     Image(
         picture, name,
         Modifier.fillMaxSize().clipToBounds().onSizeChanged { size = it }

@@ -23,7 +23,7 @@ internal object Boards {
 
     class Found(val board: Board, val groups: List<String>, url: String) {
         val id = groups.filter { !it.endsWith("/") && it.isNotEmpty() }.joinToString("-") { Html.decode(it).replace(Regex("""[^\p{L}\p{N}_-]+"""), "") }.take(60)
-        val page = if (board.page.isEmpty()) url.substringBefore('#') else groups.foldIndexed(board.page) { i, page, g -> page.replace("{$i}", g) }
+        val page = if (board.page.isEmpty()) Posts.secure(url.substringBefore('#')) else groups.foldIndexed(board.page) { i, page, g -> page.replace("{$i}", g) }
     }
 
     private const val PHONE = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36"
@@ -97,8 +97,8 @@ internal object Boards {
     private fun post(found: Found, title: String, writer: String, day: String, body: String, picture: (String) -> String?): Post {
         val videos = LinkedHashSet<String>()
         val photos = LinkedHashSet<String>()
-        fun full(link: String) = runCatching { URI(found.page).resolve(link.trim().replace(" ", "%20")).toString() }.getOrNull()?.takeIf { it.startsWith("http") }
-        for (t in Html.tags(body)) when (t.name) {
+        fun full(link: String) = runCatching { URI(found.page).resolve(link.trim().replace(" ", "%20")).toString() }.getOrNull()?.takeIf { it.startsWith("http") }?.let(Posts::secure)
+        for (t in Html.tags(body.replace(FILM) { m -> firstSource(m.value) })) when (t.name) {
             "img" -> if (!decoration(t)) SOURCES.firstNotNullOfOrNull { s -> t[s].takeIf { it.isNotEmpty() && !it.startsWith("data:") } }?.let(::full)?.let(picture)?.let { photos += it }
             "video", "source" -> t["src"].ifEmpty { t["data-src"] }.takeIf { it.isNotEmpty() && !it.startsWith("blob:") && !t["type"].startsWith("image/") }?.let(::full)?.let { videos += it.substringBefore('#') }
             "iframe", "figure" -> t["src"].ifEmpty { t["data-src"] }.let(::full)?.takeIf { l -> Links.host(l)?.let(Links::domain) in PLAYERS }?.let { videos += it }
@@ -107,6 +107,16 @@ internal object Boards {
         return Post("${found.board.site}_${found.id}", Info(found.board.site, found.id, title, writer, day, Html.words(body), found.page), videos.toList(), photos.toList())
     }
 
+    private val FILM = Regex("""<video\b[\s\S]*?</video>""", RegexOption.IGNORE_CASE)
+
+    /** The sources of one <video> are the same film in several formats, the best liked first. */
+    private fun firstSource(video: String): String {
+        val own = Html.tags(video).any { it.name == "video" && it["src"].ifEmpty { it["data-src"] }.isNotEmpty() }
+        var n = 0
+        return SOURCE.replace(video) { if (!own && n++ == 0) it.value else "" }
+    }
+
+    private val SOURCE = Regex("""<source\b(?:[^>"']|"[^"]*"|'[^']*')*>""", RegexOption.IGNORE_CASE)
     private val SOURCES = listOf("img_file_url", "data-original", "data-src", "data-lazy-src", "src")
     private val PLAYERS = setOf("youtube.com", "youtube-nocookie.com", "vimeo.com", "streamable.com", "dailymotion.com")
 

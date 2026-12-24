@@ -62,8 +62,10 @@ object Threads {
 
     private fun video(part: JSONObject, height: Int?): String? {
         val all = list(part.optJSONArray("video_versions")).filter { link(it) != null }
-        val fit = all.filter { height == null || it.optInt("height") <= height }
-        return link(fit.maxByOrNull { it.optInt("height") } ?: all.minByOrNull { it.optInt("height") })
+        // An upright video's lines are counted across, as for X.
+        fun lines(o: JSONObject) = listOf(o.optInt("width"), o.optInt("height")).filter { it > 0 }.minOrNull() ?: 0
+        val fit = all.filter { height == null || lines(it) <= height }
+        return link(fit.maxByOrNull(::lines) ?: all.minByOrNull(::lines))
     }
 
     private fun photo(part: JSONObject): String? = link(list(part.optJSONObject("image_versions2")?.optJSONArray("candidates")).filter { link(it) != null }.maxByOrNull { it.optInt("width") })

@@ -78,7 +78,8 @@ fun isMedia(name: String) = name.substringAfterLast('.', "").lowercase().let { i
 private val POSTS = listOf<Pair<Regex, (MatchResult) -> String>>(
     Regex("""Youtube_([\w-]{11})_\d{5}\.\w+""") to { "https://www.youtube.com/watch?v=${it.groupValues[1]}" },
     Regex("""Twitter_(\d{15,20})_photo\d+\.\w+""") to { "https://x.com/i/status/${it.groupValues[1]}" },
-    Regex("""(\w{1,15})_(\d{15,20})_\d{1,3}\.\w+""") to { "https://x.com/${it.groupValues[1]}/status/${it.groupValues[2]}" },
+    // Not a file of another site, called after the site, the account and the number.
+    Regex("""(?!(?i:tiktok|facebook|instagram|reddit|threads|telegram|lemon8|weibo|bilibili)_\w+_\d{15})(\w{1,15})_(\d{15,20})_\d{1,3}\.\w+""") to { "https://x.com/${it.groupValues[1]}/status/${it.groupValues[2]}" },
     Regex("""Threads_([\w-]{11,})_(?:\d{5}|photo\d+)\.\w+""") to { "https://www.threads.com/t/${it.groupValues[1]}" },
     Regex("""Reddit_(\w{4,10})_photo\d+\.\w+""") to { "https://www.reddit.com/comments/${it.groupValues[1]}" },
 )

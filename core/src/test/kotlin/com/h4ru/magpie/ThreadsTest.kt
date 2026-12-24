@@ -44,4 +44,12 @@ class ThreadsTest {
         }
         assertEquals(false, Threads.isShared("https://www.threads.com/@share/post/DJDhoQfxb43"))
     }
+
+    @Test fun uprightVideos() {
+        fun v(w: Int, h: Int) = """{"url":"https://c.net/$w.mp4","width":$w,"height":$h}"""
+        val html = page(post("U", """"image_versions2":{"candidates":[]},"video_versions":[${v(480, 854)},${v(1080, 1920)},${v(720, 1280)}]"""))
+        assertEquals("https://c.net/1080.mp4", Threads.read(html, "U", 1080)!!.videos.single())
+        assertEquals("https://c.net/720.mp4", Threads.read(html, "U", 720)!!.videos.single())
+        assertEquals("https://c.net/480.mp4", Threads.read(html, "U", 360)!!.videos.single())
+    }
 }

@@ -45,7 +45,10 @@ object Posts {
 
     private fun busy(site: String) = DownloadException("${site}에서 요청이 너무 많다고 합니다. 잠시 뒤 다시 시도해 주세요")
 
-    private fun open(url: String, agent: String) = (URL(url).openConnection() as HttpURLConnection).apply {
+    /** [url] over an encrypted connection, as browsers ask for what is on an encrypted page. Android allows no other. */
+    internal fun secure(url: String) = if (url.startsWith("http://", true)) "https://" + url.substring(7) else url
+
+    private fun open(url: String, agent: String) = (URL(secure(url)).openConnection() as HttpURLConnection).apply {
         connectTimeout = 15_000
         readTimeout = 20_000
         setRequestProperty("User-Agent", agent)

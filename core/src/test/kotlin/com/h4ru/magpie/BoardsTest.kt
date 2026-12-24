@@ -51,4 +51,15 @@ class BoardsTest {
             assertEquals("jpg", kind(0xFF, 0xD8, 0xFF, 0xE0)); assertEquals("png", kind(0x89, 0x50, 0x4E, 0x47)); assertNull(kind(0x3C, 0x68))
         } finally { f.delete() }
     }
+
+    @Test fun oneAddressForEachVideo() {
+        val p = Boards.read("""<div class="post_article"><video poster="/p.jpg"><source src="/a.mp4"><source src="/a.webm"></video><video src="http://b.net/b.mp4"><source src="/b2.mp4"></video><video data-src="/c.mp4"></video></div>""", Boards.find("https://www.clien.net/service/board/park/1")!!)
+        assertEquals(listOf("https://www.clien.net/a.mp4", "https://b.net/b.mp4", "https://www.clien.net/c.mp4"), p.videos)
+    }
+
+    /** Android refuses anything else in a release build. */
+    @Test fun onlyEncryptedAddresses() {
+        assertEquals("https://giphy.com/gifs/no-ji6zzUZwNIuLS", page("http://giphy.com/gifs/no-ji6zzUZwNIuLS"))
+        assertEquals(listOf("https://a.net/1.jpg"), Boards.read("""<div class="post_article"><img src="http://a.net/1.jpg"></div>""", Boards.find("http://www.clien.net/service/board/park/1")!!).photos)
+    }
 }

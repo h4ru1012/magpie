@@ -366,6 +366,9 @@ class Library(val host: Host) {
                 item.error = e.message ?: "받지 못했습니다"
                 logins.failed(item.url, item.error!!)
             } finally {
+                // While it still counts as running, or another that ends now would tell of all but this one.
+                val gathers = item.auto && !item.paused && item.error != STOPPED
+                if (gathers) synchronized(this@Library) { fresh += item }
                 item.running = false
                 item.progress = null
                 item.stop = null
@@ -373,7 +376,7 @@ class Library(val host: Host) {
                 item.left = item.work?.takeIf { broken }?.let(host::pieces) ?: 0
                 if (item.left == 0L) drop(item)
                 save()
-                if (item.auto && !item.paused && item.error != STOPPED) { synchronized(this@Library) { fresh += item }; if (!closing) tell() }
+                if (gathers) { if (!closing) tell() }
                 else if (!item.paused) host.finished(item)
                 if (idle) host.busy(false)
             }
