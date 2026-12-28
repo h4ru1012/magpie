@@ -23,6 +23,9 @@ object Icons {
     val Play = icon("M6 4l14 8l-14 8z")
     val Pause = icon("M8 4v16M16 4v16", 3f)
 
+    val Folder: ImageVector = ImageVector.Builder(defaultWidth = 32.dp, defaultHeight = 32.dp, viewportWidth = 48f, viewportHeight = 48f)
+        .addPath(addPathNodes("M4 16V12Q4 8 8 8H18L22 12H40Q44 12 44 16V36Q44 40 40 40H8Q4 40 4 36Z"), fill = SolidColor(Color.Black)).build()
+
     private fun icon(path: String, width: Float = 2f) = ImageVector.Builder(
         defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f,
     ).addPath(

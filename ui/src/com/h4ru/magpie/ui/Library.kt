@@ -7,8 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import com.h4ru.magpie.Info
 import com.h4ru.magpie.Kind
 import com.h4ru.magpie.Links
+import com.h4ru.magpie.Places
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.Ytdlp
 import com.h4ru.magpie.kindOf
@@ -40,6 +42,8 @@ interface Listener {
     fun state(text: String)
     fun title(text: String)
     fun progress(fraction: Float?)
+    /** What is known about the post. */
+    fun about(info: Info) {}
     /** This file is saved whatever happens to the others. */
     fun kept(file: Kept) {}
     /** A broadcast is being recorded until [stop] is called; null when that is over. */
@@ -66,6 +70,10 @@ class Item(val url: String, want: Want) {
     var running by mutableStateOf(false)
     var fav by mutableStateOf(false)
     var tags by mutableStateOf<List<String>>(emptyList())
+    /** Whose post it is, null when nobody said so (or before 1.1). */
+    var account by mutableStateOf<String?>(null)
+    /** The beginning of the post's own words, to be found by. */
+    var words = ""
     /** When it was added, 0 when not known (before 0.7). */
     var added = 0L
     /** From a subscription: nobody may be there to try again. */
@@ -93,6 +101,8 @@ class Item(val url: String, want: Want) {
     val site = Links.host(url)?.let(Links::domain).orEmpty()
     /** Found in the save folder, and nobody knows where it came from. */
     val linked = Links.host(url) != null
+    val platform = Places.platform(url)
+    val author get() = account ?: if (linked) Places.author(url, title) else null
     val sound get() = want.sound
     val shown get() = title ?: url
     val media get() = files.filter { it.kind != Kind.TEXT }
@@ -333,6 +343,10 @@ class Library(val host: Host) {
             override fun state(text: String) { item.state = text }
             override fun title(text: String) { item.title = text }
             override fun progress(fraction: Float?) { item.progress = fraction }
+            override fun about(info: Info) {
+                info.author.trim().removePrefix("@").ifEmpty { null }?.let { item.account = it }
+                item.words = listOf(info.title, info.text).filter { it.isNotBlank() }.distinct().joinToString("\n").take(WORDS)
+            }
             override fun kept(file: Kept) = change(item) { files += file }
             override fun cut(most: Int) { item.most = most }
             override fun recording(stop: (() -> Unit)?) { item.stop = stop }
@@ -468,6 +482,7 @@ class Library(val host: Host) {
     private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial).put("most", i.most)
         // Read again only when the app was closed in the middle.
         .put("error", if (i.running) CUT else i.error)
+        .put("account", i.account).put("words", i.words.ifEmpty { null })
         .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added).put("auto", i.auto)
         .put("paused", i.paused).put("work", i.work).put("tried", i.tried).put("sub", i.sub).put("lost", JSONArray(i.lost.map(Kept::json)))
         .put("files", JSONArray(i.files.map(Kept::json)))
@@ -505,6 +520,8 @@ class Library(val host: Host) {
             work = s("work")?.takeIf(FOLDER::matches)
             tried = o.optLong("tried")
             sub = s("sub")
+            account = s("account")
+            words = s("words").orEmpty()
             tags = strings(o.optJSONArray("tags"))
             files = files(o.optJSONArray("files"))
             lost = files(o.optJSONArray("lost"))
@@ -527,12 +544,14 @@ class Library(val host: Host) {
         fun gatheredText(items: List<Item>): String {
             val (bad, good) = items.partition { it.error != null }
             val from = items.map { it.sub ?: it.site }.distinct().size
-            return if (good.isEmpty()) "구독 ${from}개에서 ${bad.size}편을 받지 못했습니다"
-            else "구독 ${from}개에서 새로 ${good.size}편을 받았습니다" + if (bad.isEmpty()) "" else ". ${bad.size}편은 받지 못했습니다"
+            return if (good.isEmpty()) "구독 ${from}개에서 ${bad.size}개를 받지 못했습니다"
+            else "구독 ${from}개에서 새로 ${good.size}개를 받았습니다" + if (bad.isEmpty()) "" else ". ${bad.size}개는 받지 못했습니다"
         }
         private const val STOPPED = "받기를 취소했습니다"
         private const val CUT = "받는 중에 앱이 꺼졌습니다. 다시 시도해 주세요"
         private val RETRY = listOf(1, 5, 20)
+        /** All words of all posts are written with every change. */
+        private const val WORDS = 500
         private const val KEPT = 14 * 86_400_000L
         /** Nothing else may come from a file: the folder gets deleted. */
         private val FOLDER = Regex("[0-9a-f-]{36}")
@@ -540,12 +559,12 @@ class Library(val host: Host) {
 }
 
 /** What of the list is shown. */
-data class Filter(val text: String = "", val kind: Kind? = null, val site: String? = null, val tag: String? = null, val fav: Boolean = false, val failed: Boolean = false) {
+data class Filter(val text: String = "", val kind: Kind? = null, val site: String? = null, val tag: String? = null, val fav: Boolean = false, val failed: Boolean = false, val author: String? = null) {
     val on get() = this != Filter()
 
     fun has(i: Item): Boolean {
-        if (kind != null && i.files.none { it.kind == kind } || site != null && i.site != site || tag != null && tag !in i.tags || fav && !i.fav || failed && i.error == null && !i.partial) return false
+        if (kind != null && i.files.none { it.kind == kind } || site != null && i.site != site || tag != null && tag !in i.tags || author != null && i.author != author || fav && !i.fav || failed && i.error == null && !i.partial) return false
         // Every word has to be somewhere.
-        return text.split(' ').filter(String::isNotEmpty).all { w -> i.shown.contains(w, true) || i.url.contains(w, true) || i.tags.any { it.contains(w, true) } }
+        return text.split(' ').filter(String::isNotEmpty).all { w -> i.shown.contains(w, true) || i.url.contains(w, true) || i.author?.contains(w, true) == true || i.words.contains(w, true) || i.tags.any { it.contains(w, true) } }
     }
 }

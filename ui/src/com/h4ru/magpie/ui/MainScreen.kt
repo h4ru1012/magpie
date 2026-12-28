@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,8 @@ class Shell {
     /** Items to do something with at once; null when nothing is being picked. */
     var picked by mutableStateOf<Set<Item>?>(null)
     var dialog by mutableStateOf<(@Composable () -> Unit)?>(null)
+    /** The open folder, see [Shelf]. */
+    var folder by mutableStateOf<List<String>>(emptyList())
 
     /** Closes the topmost thing; false when there is none. */
     fun back(): Boolean {
@@ -72,6 +75,7 @@ class Shell {
             viewing != null -> viewing = null
             picked != null -> picked = null
             search -> { search = false; filter = Filter() }
+            folder.isNotEmpty() -> folder = folder.dropLast(1)
             else -> return false
         }
         return true
@@ -105,13 +109,16 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
     fun put(new: String, text: String) { message = if (new == link && new.isNotEmpty() && text != link) "이미 넣은 링크입니다" else null; link = new }
 
     LaunchedEffect(Unit) { lib.logins.check() }
-    val shown = lib.prefs.sort.of(if (shell.filter.on) lib.items.filter(shell.filter::has) else lib.items)
+    val shelf by remember(lib, shell) { derivedStateOf { Shelf.of(lib.items, lib.prefs.want.folders, shell.folder, shell.filter) } }
+    // What was open may be empty by now, or the setting asks for fewer folders. Then back must not have to be pressed for nothing.
+    LaunchedEffect(shelf.path) { if (shell.folder != shelf.path) shell.folder = shelf.path }
+    val shown = lib.prefs.sort.of(shelf.items)
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            if (shell.picked != null) PickBar(lib, shell, shown) else Header(name, lib.items.size, onSettings) {
+            if (shell.picked != null) PickBar(lib, shell, shown) else Header(shelf.title ?: name, shelf.count, onSettings, if (shelf.path.isEmpty()) null else ({ shell.folder = shelf.path.dropLast(1) })) {
                 if (lib.items.isNotEmpty()) {
                     IconButton({ shell.search = !shell.search; shell.filter = Filter() }) { Icon(if (shell.search) Icons.Close else Icons.Search, "찾기", Modifier.size(if (shell.search) 16.dp else 20.dp)) }
-                    IconButton({ lib.prefs.grid = !lib.prefs.grid }) { Icon(if (lib.prefs.grid) Icons.Rows else Icons.Grid, if (lib.prefs.grid) "목록으로 보기" else "그림으로 보기", Modifier.size(20.dp)) }
+                    if (shelf.folders.isEmpty()) IconButton({ lib.prefs.grid = !lib.prefs.grid }) { Icon(if (lib.prefs.grid) Icons.Rows else Icons.Grid, if (lib.prefs.grid) "목록으로 보기" else "그림으로 보기", Modifier.size(20.dp)) }
                 }
             }
             banner()
@@ -125,6 +132,7 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
             if (shell.search) SearchBar(lib, shell)
             when {
                 lib.items.isEmpty() -> EmptyHint(Modifier.weight(1f), hint)
+                shelf.folders.isNotEmpty() -> FolderGrid(lib, shell, shelf, shown, Modifier.weight(1f))
                 shown.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { Text("찾는 것이 없습니다", color = p.muted, fontSize = 15.sp) }
                 lib.prefs.grid -> Tiles(lib, shell, shown, Modifier.weight(1f))
                 else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), rememberListState(shown.firstOrNull())) {
@@ -176,7 +184,7 @@ fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
 private fun SearchBar(lib: Library, shell: Shell) {
     val f = shell.filter
     fun set(new: Filter) { shell.filter = new }
-    Field(f.text, { set(f.copy(text = it)) }, "제목, 주소, 태그로 찾기", Modifier.fillMaxWidth().padding(horizontal = 16.dp), 44, ImeAction.Search)
+    Field(f.text, { set(f.copy(text = it)) }, "제목, 글 내용, 작성자, 태그로 찾기", Modifier.fillMaxWidth().padding(horizontal = 16.dp), 44, ImeAction.Search)
     val sites = remember(lib.items.size) { lib.items.groupingBy { it.site }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.filter(String::isNotEmpty).take(12) }
     val tags = lib.items.flatMap { it.tags }.distinct().sorted()
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(6.dp)) {
@@ -185,6 +193,15 @@ private fun SearchBar(lib: Library, shell: Shell) {
             Pill(lib.prefs.sort.label + " ▾", false) { menu = true }
             DropdownMenu(menu, { menu = false }, containerColor = LocalPalette.current.field) {
                 Sort.entries.forEach { s -> DropdownMenuItem({ Text(s.label, fontSize = 14.sp, fontWeight = if (s == lib.prefs.sort) FontWeight.Bold else FontWeight.Normal) }, { menu = false; lib.prefs.sort = s }) }
+            }
+        }
+        val authors = lib.items.groupingBy { it.author }.eachCount().entries.filter { it.key != null }.sortedByDescending { it.value }.take(100)
+        if (authors.isNotEmpty()) Box {
+            var menu by remember { mutableStateOf(false) }
+            Pill((f.author ?: "작성자") + " ▾", f.author != null) { menu = true }
+            DropdownMenu(menu, { menu = false }, Modifier.heightIn(max = 420.dp), containerColor = LocalPalette.current.field) {
+                if (f.author != null) DropdownMenuItem({ Text("모든 작성자", fontSize = 14.sp) }, { menu = false; set(f.copy(author = null)) })
+                authors.forEach { (a, n) -> DropdownMenuItem({ Text("$a · ${n}개", fontSize = 14.sp, fontWeight = if (a == f.author) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis) }, { menu = false; set(f.copy(author = a)) }) }
             }
         }
         if (f.failed && lib.failed.isNotEmpty()) Pill("모두 다시 시도", true) { lib.retryAll() }
@@ -216,7 +233,7 @@ private fun PickBar(lib: Library, shell: Shell, shown: List<Item>) {
             if (secret.isNotEmpty()) lib.host.say("비공개로 받은 ${secret.size}개는 남겼습니다. 목록에서만 열 수 있기 때문입니다")
         })
         free.sumOf { it.files.size }.let { n -> if (n > 0) add(Action("파일까지 지우기", bad = true) {
-            shell.confirm("파일까지 지우기", "${free.size}편의 파일 ${n}개(${sizeText(free.sumOf { i -> i.files.sumOf { it.bytes } })})를 ${if (lib.host.trash) "휴지통으로 보냅니다." else "이 기기에서 지웁니다. 되돌릴 수 없습니다."}", "지우기") { done(); lib.removeWithFiles(free) }
+            shell.confirm("파일까지 지우기", "${free.size}개에 든 파일 ${n}개(${sizeText(free.sumOf { i -> i.files.sumOf { it.bytes } })})를 ${if (lib.host.trash) "휴지통으로 보냅니다." else "이 기기에서 지웁니다. 되돌릴 수 없습니다."}", "지우기") { done(); lib.removeWithFiles(free) }
         }) }
     }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -262,7 +279,7 @@ private fun Tiles(lib: Library, shell: Shell, items: List<Item>, modifier: Modif
 }
 
 @Composable
-private fun ItemRow(lib: Library, shell: Shell, item: Item) {
+internal fun ItemRow(lib: Library, shell: Shell, item: Item) {
     val status = status(item)
     val there = remember(item.files, shell.viewing) { item.files.any(lib.host::exists) }
     val kept = if (item.left > 0) " · ${sizeText(item.left)} 받아 둠" else ""
@@ -308,6 +325,7 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
             if (files.isNotEmpty()) add(Action(to.label, more = true) { shell.dialog = { ConvertDialog(files, to, { shell.dialog = null }) { f, m -> shell.dialog = null; lib.convert(item, f, m) } } })
         }
         if (there) item.files.first().let { f -> add(Action("다른 앱으로 열기", more = true) { host.open(f) }) }
+        item.author?.let { a -> add(Action("이 작성자 것만 보기", more = true) { shell.search = true; shell.filter = Filter(author = a) }) }
         if (item.linked) add(Action("원래 글 보기", more = true) { host.browse(item.url) })
         if (item.linked) add(Action("링크 복사", more = true) { host.copy(item.url); host.say("링크를 복사했습니다") })
         add(Action("목록에서 지우기", more = true) {
@@ -376,7 +394,7 @@ fun StatsDialog(items: List<Item>, onClose: () -> Unit) {
     val p = LocalPalette.current
     val done = items.filter { it.files.isNotEmpty() }
     val month = System.currentTimeMillis() - 30 * 86_400_000L
-    fun line(list: List<Item>) = "${list.size}편 · ${sizeText(list.sumOf { i -> i.files.sumOf { it.bytes } })}"
+    fun line(list: List<Item>) = "${list.size}개 · ${sizeText(list.sumOf { i -> i.files.sumOf { it.bytes } })}"
     @Composable fun Line(a: String, b: String) = Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) { Text(a, Modifier.weight(1f), fontSize = 14.sp); Text(b, color = p.muted, fontSize = 13.sp) }
     AlertDialog(
         onClose, containerColor = p.back,

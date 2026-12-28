@@ -95,11 +95,12 @@ fun MagpieTheme(dark: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun Header(title: String, count: Int, onSettings: () -> Unit, buttons: @Composable () -> Unit = {}) {
+fun Header(title: String, count: Int, onSettings: () -> Unit, /** Inside a folder. */ onBack: (() -> Unit)? = null, buttons: @Composable () -> Unit = {}) {
     val p = LocalPalette.current
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), fontSize = 32.sp, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
-        if (count > 0) Text("${count}편", color = p.muted, fontSize = 13.sp)
+    Row(Modifier.fillMaxWidth().padding(start = if (onBack == null) 20.dp else 8.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) IconButton(onBack) { Icon(Icons.Back, "뒤로", Modifier.size(22.dp)) }
+        Text(title, Modifier.weight(1f), fontSize = if (onBack == null) 32.sp else 22.sp, fontWeight = FontWeight.Black, letterSpacing = if (onBack == null) (-1).sp else 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (count > 0) Text("${count}개", color = p.muted, fontSize = 13.sp)
         buttons()
         IconButton(onSettings) { Icon(Icons.Settings, "설정", Modifier.size(20.dp)) }
     }

@@ -201,6 +201,7 @@ object Engine {
         if (made.isEmpty()) throw DownloadException(if (want.sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다")
         if (want.pick && made.size > 1) made = listener.choose(made)
         listener.state("저장하는 중")
+        (about ?: infos.entries.minByOrNull { it.key }?.value)?.let(listener::about)
         return withContext(Dispatchers.IO) { Saved(store(ready(made, infos, about ?: Info(Links.host(url)?.let(Links::domain).orEmpty(), id.takeLast(8), url = url), want, work), Settings.saveDir, had), partial) }
     }
 

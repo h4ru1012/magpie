@@ -117,6 +117,7 @@ class SiteEngine(context: Context) {
                 val files = if (want.pick && found.size > 1) listener.choose(found) else found
                 listener.state("저장하는 중")
                 listener.progress(null)
+                (about ?: infos.entries.minByOrNull { it.key }?.value)?.let(listener::about)
                 store(withContext(Dispatchers.IO) { ready(files, infos, other, want, work) })
             }
             if (skipped && want.live) {

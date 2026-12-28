@@ -345,7 +345,7 @@ private fun StraysDialog(lib: Library, onClose: () -> Unit) {
                 }
             }
         },
-        confirmButton = { if (all.isNotEmpty()) TextButton({ lib.adopt(found.orEmpty().filter(on::contains)).let { lib.host.say("${it}편을 목록에 넣었습니다") }; onClose() }, enabled = n > 0) { Text("${n}개 넣기", fontWeight = FontWeight.Bold) } },
+        confirmButton = { if (all.isNotEmpty()) TextButton({ lib.adopt(found.orEmpty().filter(on::contains)).let { lib.host.say("${it}개를 목록에 넣었습니다") }; onClose() }, enabled = n > 0) { Text("${n}개 넣기", fontWeight = FontWeight.Bold) } },
         dismissButton = {
             TextButton(onClose) { Text(if (all.isEmpty()) "닫기" else "취소") }
             if (all.isNotEmpty()) TextButton({ on = if (on.isEmpty()) found.orEmpty().toSet() else emptySet() }) { Text(if (on.isEmpty()) "모두 고르기" else "모두 풀기") }

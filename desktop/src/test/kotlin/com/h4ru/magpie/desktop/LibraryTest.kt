@@ -288,7 +288,7 @@ class LibraryTest {
         lib.subs.look()
         wait { told.isNotEmpty() }
         delay(300)
-        assertEquals(listOf("구독 2개에서 새로 5편을 받았습니다"), told)
+        assertEquals(listOf("구독 2개에서 새로 5개를 받았습니다"), told)
         assertTrue(lib.items.none { it.url == "https://b.com/l/2" })
     }
 

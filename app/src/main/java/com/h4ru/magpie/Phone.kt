@@ -136,7 +136,7 @@ class Phone private constructor(private val app: Context) : Host {
         if (Session.loggedIn()) delay(Pace.wait(System.currentTimeMillis()))
         val found = extractor.extract(id, want.height)
         listOfNotNull(found.author?.let { "@$it" }, found.text?.replace('\n', ' ')).joinToString("  ").ifEmpty { null }?.let(listener::title)
-        val info = TweetParser.about(found, id)
+        val info = TweetParser.about(found, id).also(listener::about)
         val folder = info.folder(want.folders)
         val place = Place(folder, want.hidden)
         val count = found.videos.size + found.photos.size

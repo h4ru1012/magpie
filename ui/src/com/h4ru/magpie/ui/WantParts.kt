@@ -77,7 +77,7 @@ fun WantSettings(prefs: Prefs) {
     SettingSwitch("글 내용도 저장", "제목, 작성자, 본문을 텍스트 파일로 남깁니다", want.text) { onWant(want.copy(text = !want.text)) }
     SettingSwitch("생방송 녹화", "방송 중인 링크를 끝날 때까지 받습니다", want.live) { onWant(want.copy(live = !want.live)) }
     SettingChoice("파일 이름", want.naming, Naming.entries, { it.label }, { it.example }) { onWant(want.copy(naming = it)) }
-    SettingChoice("폴더 나누기", want.folders, Folders.entries, { it.label }) { onWant(want.copy(folders = it)) }
+    SettingChoice("폴더 나누기", want.folders, Folders.entries, { it.label }, { when (it) { Folders.NONE -> "한 폴더에 저장하고 목록으로 봅니다"; Folders.SITE -> "저장 폴더와 첫 화면을 사이트 폴더로 나눕니다"; Folders.AUTHOR -> "사이트 폴더 안에 계정 폴더를 만듭니다" } }) { onWant(want.copy(folders = it)) }
     SettingChoice("한 번에 받는 개수", prefs.parallel, listOf(1, 2, 3, 4, 5), { "${it}개" }) { prefs.parallel = it }
     SettingChoice("속도 제한", want.rate, listOf(0, 500, 1000, 2000, 5000, 10000), { if (it == 0) "없음" else if (it < 1000) "초당 ${it}KB" else "초당 ${it / 1000}MB" }) { onWant(want.copy(rate = it)) }
     SettingSwitch("알아서 다시 시도", "연결이 안 되면 1분, 5분, 20분 뒤에 다시 받습니다", prefs.retry) { prefs.retry = !prefs.retry }
