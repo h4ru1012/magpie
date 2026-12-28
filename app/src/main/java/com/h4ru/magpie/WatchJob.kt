@@ -18,18 +18,36 @@ class WatchJob : JobService() {
         val phone = Phone.get(this)
         job = phone.scope.launch {
             try {
+                phone.lib.autoBackup()
                 phone.lib.resume()
-                phone.lib.subs.look()
-                while (phone.lib.items.any { it.running }) delay(1000)
+                // What waits for its time looks at the clock every other second.
+                if (phone.lib.items.any { it.asleep || it.waits }) delay(5000)
+                if (params.jobId == ID) phone.lib.subs.look()
+                while (phone.lib.items.any { it.running && !it.asleep }) delay(1000)
+                if (phone.lib.items.any { it.asleep }) phone.waiting()
             } finally { jobFinished(params, false) }
         }
         return true
     }
 
-    override fun onStopJob(params: JobParameters): Boolean { job?.cancel(); return false }
+    /** True: Android starts it again, for what is not here yet. */
+    override fun onStopJob(params: JobParameters): Boolean { job?.cancel(); return params.jobId == LATER && Phone.get(this).lib.items.any { it.running } }
 
     companion object {
         private const val ID = 1
+        private const val LATER = 2
+
+        /** Starts the app when it is night or when it is charged, for what waits for that. */
+        fun later(context: Context, night: Boolean, freeOnly: Boolean) {
+            val job = JobInfo.Builder(LATER, ComponentName(context, WatchJob::class.java)).setPersisted(true)
+                .setRequiredNetworkType(if (freeOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+            if (night) {
+                val now = java.time.LocalDateTime.now()
+                val one = now.toLocalDate().atTime(1, 0).let { if (it.isAfter(now)) it else it.plusDays(1) }
+                job.setMinimumLatency(java.time.Duration.between(now, one).toMillis())
+            } else job.setRequiresCharging(true)
+            context.getSystemService(JobScheduler::class.java).schedule(job.build())
+        }
 
         /** Call when the subscriptions or the network setting changed. */
         fun plan(context: Context, on: Boolean, freeOnly: Boolean) {

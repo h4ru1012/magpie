@@ -39,6 +39,9 @@ object Convert {
             // Sound can be cut anywhere, pictures only where a whole one stands: those are made anew.
             (if (video) listOf("-map", "0:v:0", "-map", "0:a?", "-vf", EVEN, "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart") else listOf("-map", "0:a:0", "-c", "copy")) + output
 
+    /** On white: what was transparent would be black. */
+    fun jpeg(input: String, output: String): List<String> = listOf("-i", input, "-filter_complex", "[0:v]format=rgba,split[a][b];[a]drawbox=c=white:t=fill:replace=1[w];[w][b]overlay=format=auto,format=yuvj444p", "-frames:v", "1", "-q:v", "2", output)
+
     fun frame(input: String, output: String, at: Double): List<String> = listOf("-ss", "$at", "-i", input, "-frames:v", "1", "-q:v", "2", output)
 
     /** Null when so little room is left for [facts]' length that nobody would want to look at it. [part] of the target is aimed at. */

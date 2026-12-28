@@ -327,6 +327,7 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
             val files = item.files.filter { (it.kind == Kind.VIDEO || it.kind == Kind.SOUND && to == com.h4ru.magpie.Convert.To.TRIM) && host.exists(it) }
             if (files.isNotEmpty()) add(Action(to.label, more = true) { shell.dialog = { ConvertDialog(files, to, { shell.dialog = null }) { f, m -> shell.dialog = null; lib.convert(item, f, m) } } })
         }
+        if (there) item.odd().filter(host::exists).let { l -> if (l.isNotEmpty()) add(Action("사진을 JPG로", more = true) { lib.toJpeg(item, l) }) }
         if (there) item.files.first().let { f -> add(Action("다른 앱으로 열기", more = true) { host.open(f) }) }
         item.author?.let { a -> add(Action("이 작성자 것만 보기", more = true) { shell.search = true; shell.filter = Filter(author = a) }) }
         if (item.linked) add(Action("원래 글 보기", more = true) { host.browse(item.url) })

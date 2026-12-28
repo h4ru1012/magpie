@@ -108,7 +108,7 @@ private fun Page(lib: Library, file: Kept, front: Boolean, onZoom: (Boolean) -> 
         !there -> Text("파일을 옮겼거나 지웠습니다", color = Color.Gray, fontSize = 14.sp)
         file.kind == Kind.TEXT -> TextButton({ lib.host.open(file) }) { Text("글 열기", color = Color.White) }
         file.kind == Kind.PHOTO -> pic?.let { Zoom(it, file.name, front, onZoom) }
-        front -> lib.host.Player(file, Modifier.fillMaxSize())
+        front -> Playing(lib, file)
         else -> pic?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
     }
 }

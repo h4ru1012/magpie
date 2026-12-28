@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
         if (uri != null) runCatching { contentResolver.openInputStream(uri)!!.use { it.bufferedReader().readText() } }.fold({ phone.lib.importBackup(it) }, { toast("읽지 못했습니다: ${it.message}") })
     }
     private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) runCatching { phone.chooseTree(uri) }.onFailure { toast("이 폴더는 쓸 수 없습니다") } }
+    private val backups = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) runCatching { phone.backupTo(uri) }.onFailure { toast("이 폴더는 쓸 수 없습니다") } }
     private val notices = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     private var allowed: (() -> Unit)? = null
@@ -89,6 +90,7 @@ class MainActivity : ComponentActivity() {
     fun insist(question: IntentSender) = insister.launch(IntentSenderRequest.Builder(question).build())
 
     fun export(name: String) = saver.launch(name)
+    fun chooseBackup() = backups.launch(null)
     fun import() = opener.launch(arrayOf("*/*"))
 
     override fun onStart() {
@@ -184,7 +186,7 @@ class MainActivity : ComponentActivity() {
         phone.lib.logins.check()
         if (phone.lib.prefs.lock && locked && asks) { asks = false; unlock { locked = false } }
         phone.lib.resume()
-        phone.scope.launch { phone.lib.subs.look() }
+        phone.scope.launch { phone.lib.autoBackup(); phone.lib.subs.look() }
         Updater.back()
         Updater.check(this)
     }
@@ -237,7 +239,7 @@ class MainActivity : ComponentActivity() {
                 Text("설정", Modifier.padding(horizontal = 20.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 val prefs = phone.lib.prefs
                 SettingTitle("받기")
-                WantSettings(phone.lib.prefs)
+                WantSettings(phone.lib.prefs, power = true)
                 SettingSwitch("와이파이에서만 받기", "모바일 데이터에서는 기다립니다", prefs.wifi) { prefs.wifi = !prefs.wifi }
                 SettingRow("저장 폴더", phone.tree?.lastPathSegment?.substringAfterLast(':')?.ifEmpty { null } ?: "기본 (갤러리)") { folder.launch(null) }
                 if (phone.tree != null) SettingRow("저장 폴더 기본으로 되돌리기") { phone.chooseTree(null) }

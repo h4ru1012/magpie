@@ -1,5 +1,11 @@
 package com.h4ru.magpie
 
+import android.os.BatteryManager
+import android.media.MediaPlayer
+import com.h4ru.magpie.ui.Playback
+import com.h4ru.magpie.ui.Start
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -76,13 +82,40 @@ class Phone private constructor(private val app: Context) : Host {
         uri?.let { app.contentResolver.takePersistableUriPermission(it, READ_WRITE) }
         // Files in a folder used before can be opened only as long as that folder is allowed.
         val used = lib.items.flatMap { it.files }.map { it.at }
-        for (p in app.contentResolver.persistedUriPermissions) if (p.uri != uri && used.none { it.startsWith("${p.uri}/") }) runCatching { app.contentResolver.releasePersistableUriPermission(p.uri, READ_WRITE) }
+        for (p in app.contentResolver.persistedUriPermissions) if (p.uri != uri && p.uri != backupTree && used.none { it.startsWith("${p.uri}/") }) runCatching { app.contentResolver.releasePersistableUriPermission(p.uri, READ_WRITE) }
         tree = uri
         downloads.tree = uri
         settings.edit { putString(TREE, uri?.toString()) }
     }
 
     init { downloads.tree = tree }
+
+    private var backupTree by mutableStateOf(settings.getString(BACKUPS, null)?.let(Uri::parse))
+    override val backupFolder: String? get() = backupTree?.let { it.lastPathSegment?.substringAfterLast(':')?.ifEmpty { null } ?: "고른 폴더" }
+    override fun chooseBackup() { screen?.chooseBackup() }
+    override fun endBackup() {
+        val old = backupTree ?: return
+        backupTree = null
+        settings.edit { remove(BACKUPS) }
+        if (old != tree && lib.items.none { i -> i.files.any { it.at.startsWith("$old/") } }) runCatching { app.contentResolver.releasePersistableUriPermission(old, READ_WRITE) }
+    }
+
+    fun backupTo(uri: Uri) {
+        app.contentResolver.takePersistableUriPermission(uri, READ_WRITE)
+        if (uri != backupTree) endBackup()
+        backupTree = uri
+        settings.edit { putString(BACKUPS, "$uri") }
+        lib.backupNow()
+    }
+
+    override suspend fun writeBackup(name: String, text: String): Boolean = backupTree?.let { downloads.backup(it, name, text, Library.BACKUP, Library.BACKUPS) } ?: false
+
+    override fun charging(): Boolean = app.getSystemService(BatteryManager::class.java).isCharging
+    override fun waiting() = WatchJob.later(app, lib.prefs.start == Start.NIGHT, lib.prefs.wifi)
+    override suspend fun about() = "까치 ${Updater.version(app)} · Android ${Build.VERSION.RELEASE} · yt-dlp ${sites.version() ?: "준비 전"}"
+
+    /** From the notification: what can go on later does, and a recording is saved as far as it is. */
+    fun pauseAll() = lib.items.filter { it.running && !it.asleep && it.choice == null }.forEach { i -> i.stop?.invoke() ?: lib.pause(i) }
 
     override fun get(key: String): String? = settings.all[key]?.toString() // some were kept as Boolean before 0.7
     override fun put(key: String, value: String) = settings.edit { putString(key, value) }
@@ -157,8 +190,17 @@ class Phone private constructor(private val app: Context) : Host {
             files += look(uri.toString())
             listener.kept(files.last())
         }
+        files += covers(found, want, place, ::name)
         if (want.text) files += texts(info, name(0), folder, want.hidden)
         return Got(files, false)
+    }
+
+    /** The post does not fail over these. */
+    private suspend fun covers(found: ParseResult.Found, want: Want, place: Place, name: (Int) -> String): List<Kept> = if (!want.cover) emptyList() else found.videos.mapIndexedNotNull { i, v ->
+        val thumb = v.thumb ?: return@mapIndexedNotNull null
+        listOf(thumb.substringBefore('?') + "?name=orig", thumb).firstNotNullOfOrNull { u ->
+            try { look(downloads.savePhoto(name(i).substringBeforeLast('.') + "_표지", place, u).toString()) } catch (_: java.io.IOException) { null } catch (e: ExtractException) { if (e is SaveException) throw e; null }
+        }
     }
 
     private suspend fun texts(info: Info, name: String, folder: String, hidden: Boolean): Kept {
@@ -184,6 +226,7 @@ class Phone private constructor(private val app: Context) : Host {
         var saved = false
         try {
             chosen.forEach { f -> files += look(downloads.save(Ready(f, name(all.indexOf(f)).substringBeforeLast('.') + "." + f.extension, folder), want.hidden).toString()) }
+            files += covers(found, want, Place(folder, want.hidden), name)
             if (want.text) files += texts(info, name(0), folder, want.hidden)
             saved = true
         } finally { if (!saved) files.forEach { downloads.delete(Uri.parse(it.at)) } }
@@ -220,6 +263,14 @@ class Phone private constructor(private val app: Context) : Host {
         app.work.listFiles().orEmpty().filter { it.name !in keep }.forEach { it.deleteRecursively() }
         for (n in listOf("work", "pick", "make")) File(app.cacheDir, n).deleteRecursively() // where it was before 0.7
     }
+    /** By Android itself, which reads what phones take, HEIC too. */
+    override suspend fun jpeg(input: String, out: File) = withContext(Dispatchers.IO) {
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(input))) { d, _, _ -> d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; d.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)) }
+        // What was transparent would be black.
+        val flat = if (!bitmap.hasAlpha()) bitmap else Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).also { android.graphics.Canvas(it).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(bitmap, 0f, 0f, null) } }
+        out.outputStream().use { flat.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+    }
+
     override fun workDir() = File(app.work, "make/${UUID.randomUUID()}").apply { mkdirs() }
 
     override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T {
@@ -351,14 +402,41 @@ class Phone private constructor(private val app: Context) : Host {
         }
     }.getOrNull()
 
-    @Composable override fun Player(file: Kept, modifier: Modifier) = AndroidView({ context ->
-        VideoView(context).apply {
-            setMediaController(MediaController(context).also { it.setAnchorView(this) })
-            setVideoURI(Uri.parse(file.at))
-            setOnErrorListener { _, _, _ -> say("이 기기에서 재생할 수 없는 형식입니다"); true }
-            setOnPreparedListener { start() }
+    @Composable override fun Player(file: Kept, modifier: Modifier, play: Playback) {
+        var view by remember { mutableStateOf<VideoView?>(null) }
+        var media by remember { mutableStateOf<MediaPlayer?>(null) }
+        AndroidView({ context ->
+            VideoView(context).apply {
+                setMediaController(MediaController(context).also { it.setAnchorView(this) })
+                setVideoURI(Uri.parse(file.at))
+                setOnErrorListener { _, _, _ -> say("이 기기에서 재생할 수 없는 형식입니다"); true }
+                setOnPreparedListener { m ->
+                    // The app comes back to the screen: the video is opened anew and goes on where it was.
+                    play.length = m.duration / 1000.0
+                    (if (play.at > 0) play.at else play.from).let { if (it > 0) seekTo((it * 1000).toInt()) }
+                    media = m
+                    start()
+                }
+                setOnCompletionListener { play.whole?.let { seekTo((it * 1000).toInt()); start() } ?: run { play.at = 0.0; play.ended() } }
+                view = this
+            }
+        }, modifier, onRelease = { media = null; it.stopPlayback() })
+        LaunchedEffect(media, play.speed) {
+            val m = media ?: return@LaunchedEffect
+            // Setting it also starts a video that stands still.
+            while (runCatching { !m.isPlaying }.getOrDefault(true)) delay(200)
+            runCatching { m.playbackParams = m.playbackParams.setSpeed(play.speed) }
         }
-    }, modifier, onRelease = { it.stopPlayback() })
+        LaunchedEffect(media) {
+            while (media != null) {
+                view?.let { v ->
+                    if (v.isPlaying) play.at = v.currentPosition / 1000.0
+                    play.jump()?.let { v.seekTo((it * 1000).toInt()) }
+                }
+                delay(200)
+            }
+        }
+    }
 
     override fun actions(items: List<Item>): List<Action> {
         val inside = items.all { i -> i.files.any { downloads.hidden(it.at) != null } }
@@ -398,11 +476,12 @@ class Phone private constructor(private val app: Context) : Host {
         all.forEach { it.makingJob = job }
     }
 
-    fun plan() = WatchJob.plan(app, lib.subs.all.isNotEmpty(), lib.prefs.wifi)
+    fun plan() = WatchJob.plan(app, lib.subs.all.isNotEmpty() || backupTree != null, lib.prefs.wifi)
 
     companion object {
         private const val HISTORY = "history"
         private const val TREE = "tree"
+        private const val BACKUPS = "backupTree"
         private const val READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         private var instance: Phone? = null
 

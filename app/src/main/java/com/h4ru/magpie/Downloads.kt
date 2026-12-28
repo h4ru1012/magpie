@@ -153,6 +153,16 @@ class Downloads(private val context: Context) {
         } finally { if (!saved) delete(uri) }
     }
 
+    /** Writes [text] as [name] into [tree] and removes all but the newest [most] of the files that [mine] fits. */
+    suspend fun backup(tree: Uri, name: String, text: String, mine: Regex, most: Int): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            val to = children(tree, dir).firstOrNull { it.name == name }?.at ?: DocumentsContract.createDocument(resolver, dir, "application/json", name) ?: throw IOException(name)
+            resolver.openOutputStream(to, "wt")!!.use { it.write(text.toByteArray()) }
+            children(tree, dir).filter { !it.folder && mine.matches(it.name) }.sortedByDescending { it.name }.drop(most).forEach { delete(it.at) }
+        }.onFailure { android.util.Log.w("Magpie", "backup: $it") }.isSuccess
+    }
+
     /** A file, or a folder in [tree]. */
     class Found(val at: Uri, val name: String, val folder: Boolean, val bytes: Long, val time: Long)
 

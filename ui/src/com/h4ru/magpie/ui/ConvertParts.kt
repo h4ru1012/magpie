@@ -79,6 +79,40 @@ fun Library.convert(item: Item, file: Kept, m: Making) {
     }
 }
 
+/** Pictures that not every program opens. */
+fun Item.odd() = files.filter { it.kind == Kind.PHOTO && it.name.substringAfterLast('.').lowercase() in setOf("webp", "heic", "avif", "bmp", "png") }
+
+/** Makes a JPG of each of [files] and adds it to the item. */
+fun Library.toJpeg(item: Item, files: List<Kept>) {
+    if (item.making != null) return
+    item.making = "JPG 만드는 중"
+    host.busy(true)
+    item.makingJob = host.scope.launch {
+        var done = 0
+        try {
+            for (f in files) {
+                val name = f.name.substringBeforeLast('.') + ".jpg"
+                if (item.files.any { it.made && it.name == name && host.exists(it) }) continue
+                val dir = host.workDir()
+                try {
+                    val out = File(dir, "out.jpg")
+                    val made = host.withPath(f) { if (host.jpeg(it, out) && out.length() > 0) host.keep(item, out, name) else throw DownloadException("변환하지 못했습니다: ${f.name}") }
+                    change(item) { this.files = this.files + made.copy(made = true) }
+                    done++
+                    item.making = "JPG 만드는 중 $done/${files.size}"
+                } finally { dir.deleteRecursively() }
+            }
+            host.say(if (done == 0) "이미 JPG로 만들어 두었습니다" else "JPG ${done}개를 만들었습니다. 원본은 그대로 있습니다")
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (e !is DownloadException) e.printStackTrace()
+            host.say(if (e is DownloadException) e.message!! else "변환하지 못했습니다")
+        } finally {
+            item.making = null
+            if (idle) host.busy(false)
+        }
+    }
+}
+
 @Composable
 fun ConvertDialog(files: List<Kept>, to: Convert.To, onCancel: () -> Unit, onStart: (Kept, Making) -> Unit) {
     val p = LocalPalette.current

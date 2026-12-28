@@ -20,6 +20,7 @@ import com.h4ru.magpie.ui.Item
 import com.h4ru.magpie.ui.Kept
 import com.h4ru.magpie.ui.Library
 import com.h4ru.magpie.ui.Listener
+import com.h4ru.magpie.ui.Playback
 import java.awt.Desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
@@ -146,7 +147,7 @@ object Desk : Host {
 
     override suspend fun picture(file: Kept, size: Int): ImageBitmap? = Thumbs.of(File(file.at), size)
     override suspend fun picture(file: File, size: Int): ImageBitmap? = Thumbs.of(file, size)
-    @Composable override fun Player(file: Kept, modifier: Modifier) = VideoPlayer(File(file.at), modifier)
+    @Composable override fun Player(file: Kept, modifier: Modifier, play: Playback) = VideoPlayer(File(file.at), modifier, play)
 
     /** Only when all are in one folder. */
     override fun actions(items: List<Item>) = items.map { File(it.files.first().at).parentFile }.distinct().singleOrNull()?.let { dir -> listOf(Action("폴더") { open(dir) }) }.orEmpty()

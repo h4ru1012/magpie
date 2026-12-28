@@ -33,6 +33,8 @@ import com.h4ru.magpie.ui.Making
 import com.h4ru.magpie.ui.UpdateBanner
 import com.h4ru.magpie.ui.Viewer
 import com.h4ru.magpie.ui.convert
+import com.h4ru.magpie.ui.odd
+import com.h4ru.magpie.ui.toJpeg
 import com.h4ru.magpie.ui.removeCopies
 import com.h4ru.magpie.ui.backup
 import com.h4ru.magpie.ui.restoreBackup
@@ -84,7 +86,7 @@ class LibraryTest {
         override fun import() {}
         override suspend fun picture(file: Kept, size: Int): ImageBitmap? = null
         override suspend fun picture(file: File, size: Int): ImageBitmap? = null
-        @Composable override fun Player(file: Kept, modifier: Modifier) {}
+        @Composable override fun Player(file: Kept, modifier: Modifier, play: com.h4ru.magpie.ui.Playback) {}
         override fun actions(items: List<Item>) = emptyList<Action>()
         fun file(name: String) = Kept(name, name, Kind.VIDEO, 1).also { kept[name] = it }
     }
@@ -484,5 +486,39 @@ class LibraryTest {
         lib.autoBackup(t + 7 * day + 1000); assertEquals(1, written.size)
         lib.autoBackup(t + 8 * day); assertEquals(2, written.size)
         assertTrue(written.all(Library.BACKUP::matches))
+    }
+
+    @Test fun placesInLongFilesAreKept() {
+        val kept = mutableMapOf<String, String>()
+        val host = object : Fake() { override fun get(key: String) = kept[key]; override fun put(key: String, value: String) { kept[key] = value } }
+        val file = Kept("a", "a.mp4", Kind.VIDEO, 1)
+        fun at() = com.h4ru.magpie.ui.Positions(host).of(file)
+        val p = com.h4ru.magpie.ui.Positions(host)
+        p.put(file, 90.0, 600.0); assertEquals(90, at())
+        p.put(file, 595.0, 600.0); assertEquals(0, at()) // nearly over
+        p.put(file, 90.0, 600.0); p.put(file, 3.0, 600.0); assertEquals(0, at())
+        p.put(file, 30.0, 40.0); assertEquals(0, at()) // short
+        repeat(400) { p.put(Kept("f$it", "f", Kind.VIDEO, 1), 90.0, 600.0) }
+        assertEquals(300, org.json.JSONObject(kept.getValue("positions")).length())
+    }
+
+    @Test fun partsArePlayedAgain() {
+        val p = com.h4ru.magpie.ui.Playback(0.0, 1f) {}
+        p.at = 9.0; assertNull(p.jump()); assertNull(p.whole)
+        p.loops = true; assertEquals(0.0, p.whole!!, 0.0)
+        p.a = 3.0; p.b = 9.0; assertEquals(3.0, p.jump()!!, 0.0); assertEquals(3.0, p.at, 0.0); assertNull(p.jump())
+        p.b = null; assertEquals(3.0, p.whole!!, 0.0)
+    }
+
+    @Test fun picturesBecomeJpg() {
+        val host = object : Fake() {
+            override suspend fun jpeg(input: String, out: File): Boolean { out.writeText("x"); return true }
+            override suspend fun keep(item: Item, file: File, name: String) = Kept("new/$name", name, Kind.PHOTO, 1)
+        }
+        val lib = Library(host)
+        val item = Item("https://a.com/1", Want()).apply { files = listOf("a.webp", "b.jpg", "c.HEIC").map { Kept(it, it, Kind.PHOTO, 1) } }
+        lib.addSaved(listOf(item))
+        repeat(2) { lib.toJpeg(item, item.odd().filter { !it.made }); wait { item.making == null } }
+        assertEquals(listOf("a.webp", "b.jpg", "c.HEIC", "a.jpg", "c.jpg"), item.files.map { it.name })
     }
 }

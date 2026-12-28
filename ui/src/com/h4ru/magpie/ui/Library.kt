@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import com.h4ru.magpie.Convert
 import com.h4ru.magpie.Info
 import com.h4ru.magpie.Kind
 import com.h4ru.magpie.DownloadException
@@ -207,7 +208,9 @@ interface Host {
     suspend fun picture(file: Kept, size: Int): ImageBitmap?
     /** For a file that is not saved yet. */
     suspend fun picture(file: File, size: Int): ImageBitmap?
-    @Composable fun Player(file: Kept, modifier: Modifier)
+    @Composable fun Player(file: Kept, modifier: Modifier, play: Playback)
+    /** Writes the picture [input] to [out] as JPG. */
+    suspend fun jpeg(input: String, out: File): Boolean = ffmpeg(Convert.jpeg(input, out.path)) {}.first == 0
     /** Actions only this system has, for one or for several, the first of them being the one shown at once. */
     fun actions(items: List<Item>): List<Action>
 }
@@ -558,6 +561,7 @@ class Library(val host: Host) {
     fun items() = JSONArray(items.map(::json))
     @Synchronized fun save() = host.writeHistory(items().toString())
     val subs = Subs(this)
+    val places = Positions(host)
     val logins = Logins(host)
 
     private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial).put("most", i.most)

@@ -15,6 +15,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.h4ru.magpie.Facts
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.ui.Icons
+import com.h4ru.magpie.ui.Playback
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
@@ -71,7 +73,7 @@ private class Playing(val file: File, private val show: (ImageBitmap) -> Unit, p
     val facts = Ffmpeg.facts(file)
     @Volatile private var run: Run? = null
 
-    private inner class Run(val from: Double) {
+    private inner class Run(val from: Double, val speed: Float) {
         @Volatile var over = false
         @Volatile private var line: SourceDataLine? = null
         private val programs = mutableListOf<Process>()
@@ -88,7 +90,7 @@ private class Playing(val file: File, private val show: (ImageBitmap) -> Unit, p
             val sound = if (!facts.sound) null else thread(isDaemon = true, name = "sound") {
                 try {
                     val l = AudioSystem.getSourceDataLine(FORMAT).apply { open(FORMAT, 44100 * 4 / 4) }
-                    val input = program("-vn", "-f", "s16le", "-ar", "44100", "-ac", "2")?.inputStream ?: return@thread l.close()
+                    val input = program("-vn", "-af", "atempo=$speed", "-f", "s16le", "-ar", "44100", "-ac", "2")?.inputStream ?: return@thread l.close()
                     val buffer = ByteArray(8192)
                     var first = true
                     while (!over) {
@@ -101,7 +103,7 @@ private class Playing(val file: File, private val show: (ImageBitmap) -> Unit, p
                     l.close()
                 } catch (_: Exception) { /* no sound card: the pictures go by the computer's clock */ }
             }
-            fun now() = from + (line?.takeIf { it.isOpen }?.let { it.microsecondPosition / 1e6 } ?: ((System.nanoTime() - began) / 1e9))
+            fun now() = from + speed * (line?.takeIf { it.isOpen }?.let { it.microsecondPosition / 1e6 } ?: ((System.nanoTime() - began) / 1e9))
             thread(isDaemon = true, name = "picture") {
                 try {
                     if (facts.width > 0) pictures(::now) else while (!over && sound?.isAlive == true) { at(now()); Thread.sleep(100) }
@@ -115,13 +117,13 @@ private class Playing(val file: File, private val show: (ImageBitmap) -> Unit, p
             val scale = minOf(1.0, 1280.0 / maxOf(facts.width, facts.height))
             val w = (facts.width * scale).toInt() / 2 * 2
             val h = (facts.height * scale).toInt() / 2 * 2
-            val input = DataInputStream((program("-an", "-vf", "fps=$fps,scale=$w:$h", "-pix_fmt", "bgra", "-f", "rawvideo") ?: return).inputStream.buffered(w * h * 4))
+            val input = DataInputStream((program("-an", "-vf", "setpts=PTS/$speed,fps=$fps,scale=$w:$h", "-pix_fmt", "bgra", "-f", "rawvideo") ?: return).inputStream.buffered(w * h * 4))
             val bytes = ByteArray(w * h * 4)
             var n = 0L
             while (!over) {
                 try { input.readFully(bytes) } catch (_: java.io.EOFException) { break }
-                val time = from + n++ / fps
-                val wait = time - now()
+                val time = from + n++ / fps * speed
+                val wait = (time - now()) / speed
                 if (wait > 0) Thread.sleep((wait * 1000).toLong().coerceAtMost(1000)) else if (wait < -0.15) continue // late: skip it
                 if (over) return
                 val bitmap = org.jetbrains.skia.Bitmap().apply { allocN32Pixels(w, h, true); installPixels(bytes) }
@@ -132,16 +134,16 @@ private class Playing(val file: File, private val show: (ImageBitmap) -> Unit, p
         }
     }
 
-    fun play(from: Double) { stop(); run = Run(from).also { it.start() } }
+    fun play(from: Double, speed: Float) { stop(); run = Run(from, speed).also { it.start() } }
     fun stop() { run?.stop(); run = null }
 
     private companion object { val FORMAT = AudioFormat(44100f, 16, 2, true, false) }
 }
 
 @Composable
-fun VideoPlayer(file: File, modifier: Modifier) {
+fun VideoPlayer(file: File, modifier: Modifier, play: Playback) {
     var picture by remember { mutableStateOf<ImageBitmap?>(null) }
-    var time by remember { mutableFloatStateOf(0f) }
+    var time by remember { mutableFloatStateOf(play.from.toFloat()) }
     var on by remember { mutableStateOf(true) }
     var length by remember { mutableFloatStateOf(0f) }
     var moving by remember { mutableStateOf<Float?>(null) }
@@ -151,13 +153,22 @@ fun VideoPlayer(file: File, modifier: Modifier) {
         var gone = false
         thread(isDaemon = true) {
             runCatching {
-                val p = Playing(file, { picture = it }, { time = it.toFloat() }, { on = false; time = 0f })
-                synchronized(file) { if (!gone) { player = p; length = p.facts.seconds.toFloat(); p.play(0.0) } }
+                lateinit var p: Playing
+                var jumping = false // until then pictures from before may still come
+                fun go(to: Double) { time = to.toFloat(); p.play(to, play.speed); jumping = false }
+                p = Playing(file, { picture = it }, { t ->
+                    if (!jumping) { time = t.toFloat(); play.at = t; play.jump()?.let { to -> jumping = true; thread(isDaemon = true) { synchronized(file) { if (!gone && on) go(to) else jumping = false } } } }
+                }) {
+                    play.whole?.let { to -> synchronized(file) { if (!gone) go(to) } } ?: run { on = false; time = 0f; play.at = 0.0; play.ended() }
+                }
+                synchronized(file) { if (!gone) { player = p; length = p.facts.seconds.toFloat(); play.length = p.facts.seconds; p.play(play.from, play.speed) } }
             }
         }
         onDispose { synchronized(file) { gone = true; player?.stop() } }
     }
-    fun toggle() { player?.let { if (on) it.stop() else it.play(time.toDouble()); on = !on } }
+    fun toggle() { player?.let { if (on) it.stop() else it.play(time.toDouble(), play.speed); on = !on } }
+    var speed by remember { mutableFloatStateOf(play.speed) }
+    LaunchedEffect(play.speed) { if (speed != play.speed) { speed = play.speed; if (on) player?.play(time.toDouble(), speed) } }
 
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth().clickable(onClick = ::toggle), Alignment.Center) {
@@ -169,7 +180,7 @@ fun VideoPlayer(file: File, modifier: Modifier) {
             Slider(
                 (moving ?: time).coerceIn(0f, length.coerceAtLeast(0.1f)), { moving = it }, Modifier.weight(1f).padding(horizontal = 10.dp),
                 valueRange = 0f..length.coerceAtLeast(0.1f), colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.DarkGray),
-                onValueChangeFinished = { moving?.let { time = it; player?.play(it.toDouble()); on = true }; moving = null },
+                onValueChangeFinished = { moving?.let { time = it; play.at = it.toDouble(); player?.play(it.toDouble(), play.speed); on = true }; moving = null },
             )
             Text(Want.clock(length.toInt()), color = Color.White, fontSize = 12.sp)
         }
