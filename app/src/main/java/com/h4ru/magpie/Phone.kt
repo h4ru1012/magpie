@@ -110,7 +110,8 @@ class Phone private constructor(private val app: Context) : Host {
 
     override suspend fun writeBackup(name: String, text: String): Boolean = backupTree?.let { downloads.backup(it, name, text, Library.BACKUP, Library.BACKUPS) } ?: false
 
-    override fun charging(): Boolean = app.getSystemService(BatteryManager::class.java).isCharging
+    /** Whether it is plugged in: a phone that spares its battery stops charging before it is full. */
+    override fun charging(): Boolean = (app.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
     override fun waiting() = WatchJob.later(app, lib.prefs.start == Start.NIGHT, lib.prefs.wifi)
     override suspend fun about() = "까치 ${Updater.version(app)} · Android ${Build.VERSION.RELEASE} · yt-dlp ${sites.version() ?: "준비 전"}"
 

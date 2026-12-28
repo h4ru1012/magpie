@@ -28,6 +28,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -371,8 +373,9 @@ class Library(val host: Host) {
     suspend fun report(item: Item) = Report.of(host.about(), item.url, item.error.orEmpty(), item.said)
 
     /** Writes a backup once a week, when there is a folder for it. */
-    suspend fun autoBackup(time: Long = System.currentTimeMillis()) {
-        if (host.backupFolder == null || time - (host.get(BACKED)?.toLongOrNull() ?: 0) < WEEK) return
+    suspend fun autoBackup(time: Long = System.currentTimeMillis(), now: Boolean = false) = backing.withLock {
+        // Choosing a folder and coming back to the app ask for one at the same time.
+        if (host.backupFolder == null || !now && time - (host.get(BACKED)?.toLongOrNull() ?: 0) < WEEK) return@withLock
         val day = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString().replace("-", "")
         val done = host.writeBackup("magpie-backup-$day.json", backup())
         // The folder may be on a drive that is not there now: ask again tomorrow.
@@ -380,8 +383,10 @@ class Library(val host: Host) {
         if (!done) host.say("자동 백업을 저장하지 못했습니다. 설정에서 백업 폴더를 확인해 주세요")
     }
 
+    private val backing = Mutex()
+
     /** After another folder was chosen: the first backup is made at once. */
-    fun backupNow() = host.scope.launch { host.put(BACKED, "0"); autoBackup(); if ((host.get(BACKED)?.toLongOrNull() ?: 0) > System.currentTimeMillis() - 60_000) host.say("백업을 저장했습니다. 이제 일주일마다 저장합니다") }
+    fun backupNow() = host.scope.launch { autoBackup(now = true); if ((host.get(BACKED)?.toLongOrNull() ?: 0) > System.currentTimeMillis() - 60_000) host.say("백업을 저장했습니다. 이제 일주일마다 저장합니다") }
 
     /** What did not come and was not stopped by the user. */
     val failed get() = items.filter { !it.running && it.making == null && it.error != null && it.error != STOPPED }

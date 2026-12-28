@@ -486,6 +486,8 @@ class LibraryTest {
         lib.autoBackup(t + 7 * day + 1000); assertEquals(1, written.size)
         lib.autoBackup(t + 8 * day); assertEquals(2, written.size)
         assertTrue(written.all(Library.BACKUP::matches))
+        // Another folder: at once, and coming back to the app does not make a second one.
+        val job = lib.backupNow(); job.join(); lib.autoBackup(); assertEquals(3, written.size)
     }
 
     @Test fun placesInLongFilesAreKept() {
