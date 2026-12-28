@@ -35,7 +35,9 @@ import com.h4ru.magpie.ui.Icons
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.SourceDataLine
@@ -50,9 +52,17 @@ object Ffmpeg {
 
     fun facts(file: File): Facts {
         val p = ProcessBuilder(program, "-hide_banner", "-nostdin", "-i", file.path).redirectErrorStream(true).start()
-        val text = p.inputStream.bufferedReader().readText()
-        p.waitFor(10, TimeUnit.SECONDS)
-        return Facts.read(text)
+        return Facts.read(String(output(p) ?: throw IOException("${file.name} does not answer")))
+    }
+
+    /**
+     * All that [p] writes, null when that takes longer than [seconds]. It is read on a thread of its own:
+     * a program that waits for a drive that is gone may not even end when it is killed.
+     */
+    fun output(p: Process, seconds: Long = 10): ByteArray? {
+        val all = CompletableFuture<ByteArray>()
+        thread(isDaemon = true, name = "output") { all.complete(runCatching { p.inputStream.readAllBytes() }.getOrDefault(ByteArray(0))) }
+        return try { all.get(seconds, TimeUnit.SECONDS) } catch (_: TimeoutException) { null } finally { p.destroyForcibly() }
     }
 }
 

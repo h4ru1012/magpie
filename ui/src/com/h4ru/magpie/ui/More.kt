@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.h4ru.magpie.Community
 import com.h4ru.magpie.DownloadException
 import com.h4ru.magpie.Folders
 import com.h4ru.magpie.Gallery
@@ -45,6 +46,7 @@ import com.h4ru.magpie.Want
 import com.h4ru.magpie.Ytdlp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,11 +57,14 @@ import org.json.JSONObject
 /** What is behind [url]. Throws with the reason when nothing can be told. */
 suspend fun Library.list(url: String, most: Int): Listing {
     if (Threads.isHere(url)) throw DownloadException("Threads는 글 링크만 받을 수 있습니다. 계정 전체는 받지 못합니다")
+    if (Community.isTab(url)) return kotlinx.coroutines.coroutineScope { withContext(Dispatchers.IO) { Community.list(url, most, host.cookies("youtube.com")) { ensureActive() } } }
     if (Links.galleryOnly(url)) return gallery(url, most)
     val said = host.ask(url, Listing.options(most))
     Listing.read(said)?.let { return it }
-    if (Links.isList(url)) return gallery(url, most)
-    throw DownloadException(Ytdlp.explain(said, url))
+    val why = Ytdlp.explain(said, url)
+    // gallery-dl knows fewer sites, and what it says would hide that there was no connection.
+    if (Links.isList(url)) try { return gallery(url, most) } catch (e: DownloadException) { if (!Ytdlp.passing(why)) throw e }
+    throw DownloadException(why)
 }
 
 private suspend fun Library.gallery(url: String, most: Int): Listing {
@@ -134,16 +139,27 @@ class Subs(private val lib: Library) {
                     val waited = lib.items.filter { !it.running && Ytdlp.waiting(it.error.orEmpty()) }.map { it.key }.toSet()
                     val seen = s.seen.toSet() - waited
                     // The first look only learns what is old.
-                    val new = if (s.seen.isEmpty()) emptyList() else found.unseen(seen, most).filter { !it.waits && !Links.isList(it.url) && s.sieve.takes(it) }
+                    val new = if (s.seen.isEmpty()) emptyList() else found.unseen(seen, most).filter { !it.waits && !Links.isList(it.url) && s.sieve.takes(timed(it, s.sieve)) }
                     val keys = found.entries.filter { !it.waits }.map { Links.key(it.url) }
                     s.seen = (keys + seen).distinct().take(keys.size + 500).ifEmpty { listOf("-") }
                     s.error = null
                     lib.add(new.map { it.url }.filterNot { lib.has(it, s.want) }, s.want, auto = true, sub = s.title)
-                } catch (e: CancellationException) { throw e } catch (e: Exception) { s.error = e.message ?: "$e" }
-                s.looked = System.currentTimeMillis()
+                    s.looked = System.currentTimeMillis()
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    s.error = e.message ?: "$e"
+                    // Without a connection nothing was looked at: the next time counts and not the one in six hours.
+                    if (!Ytdlp.passing(s.error!!)) s.looked = System.currentTimeMillis()
+                }
                 save()
             }
         } finally { looking = false; lib.tell() }
+    }
+
+    /** YouTube's list of shorts does not tell how long they are, so where that matters each new one is asked about. */
+    private suspend fun timed(e: Listing.Entry, sieve: Sieve): Listing.Entry {
+        if (sieve.least == 0 || e.seconds > 0 || "/shorts/" !in e.url || !sieve.takes(e)) return e
+        val seconds = try { Listing.read(lib.host.ask(e.url, Listing.options(1)))?.seconds } catch (x: CancellationException) { throw x } catch (_: Exception) { null }
+        return Listing.Entry(e.url, e.title, seconds ?: 0, e.group, e.waits)
     }
 
     companion object {
@@ -165,7 +181,7 @@ fun SubsDialog(lib: Library, onClose: () -> Unit) {
         title = { Text("구독", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                Text("계정이나 재생목록을 넣으면 ${Subs.HOURS}시간마다 살펴보고 새로 올라온 것을 받습니다. 지금 있는 것은 받지 않습니다.", color = p.muted, fontSize = 13.sp)
+                Text("계정이나 재생목록을 넣으면 ${Subs.HOURS}시간마다 살펴보고 새로 올라온 것을 받습니다. 지금 있는 것은 받지 않습니다. 유튜브 채널의 게시물은 넣은 뒤 '설정'에서 켭니다.", color = p.muted, fontSize = 13.sp)
                 Row(Modifier.padding(vertical = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
                     Field(url, { url = it }, "계정·재생목록 주소", Modifier.weight(1f), 44, ImeAction.Done, ::add)
                     TextButton(::add, enabled = url.isNotBlank()) { Text("추가") }
@@ -216,7 +232,11 @@ private fun SubDialog(lib: Library, s: Sub, onClose: () -> Unit) {
                     Field(sieve.without, { s.sieve = sieve.copy(without = it) }, "제목에 이 말이 있으면 빼기", Modifier.fillMaxWidth(), 44, ImeAction.Done)
                     Text("여러 낱말은 쉼표로 나눕니다", Modifier.padding(start = 4.dp), color = p.muted, fontSize = 12.sp)
                 }
-                if ("youtube.com" in s.url) SettingSwitch("쇼츠도 받기", "끄면 쇼츠는 건너뜁니다", sieve.shorts) { s.sieve = sieve.copy(shorts = !sieve.shorts) }
+                Community.tab(s.url)?.takeIf { !Community.isTab(s.url) }?.let { posts ->
+                    val there = lib.subs.all.firstOrNull { it.url == posts }
+                    SettingSwitch("게시물도 구독", "채널에 쓰는 사진 글을 따로 살펴봅니다", there != null) { if (there != null) lib.subs.remove(there) else lib.subs.add(posts) }
+                }
+                if ("youtube.com" in s.url && !Community.isTab(s.url)) SettingSwitch("쇼츠도 받기", "끄면 쇼츠는 건너뜁니다", sieve.shorts) { s.sieve = sieve.copy(shorts = !sieve.shorts) }
                 SettingChoice("짧은 영상 빼기", sieve.least, listOf(0, 60, 180, 600), { if (it == 0) "빼지 않음" else "${it / 60}분 미만" }) { s.sieve = sieve.copy(least = it) }
             }
         },
@@ -251,6 +271,18 @@ fun SavedOnXDialog(lib: Library, onClose: () -> Unit) {
     )
 }
 
+/** Keeps the first of each group, which takes the place of the others in the list. */
+fun Library.removeCopies(groups: List<List<Kept>>) = host.scope.launch {
+    val copies = groups.flatMap { it.drop(1) }
+    var left = withContext(Dispatchers.IO) { copies.filter { host.exists(it) && !host.delete(it) } }
+    // As in [removeWithFiles]: Android asks the user about what an earlier install has saved.
+    if (left.isNotEmpty() && host.insist(left)) left = withContext(Dispatchers.IO) { left.filter { host.exists(it) && !host.delete(it) } }
+    val stay = left.map { it.at }.toSet()
+    val first = groups.flatMap { g -> g.drop(1).filter { it.at !in stay }.map { it.at to g[0] } }.toMap()
+    for (i in items) if (i.files.any { it.at in first }) change(i) { files = files.map { first[it.at] ?: it }.distinctBy { it.at } }
+    host.say(if (left.isEmpty()) "같은 파일 ${copies.size}개를 정리했습니다" else "${left.size}개는 지우지 못했습니다")
+}
+
 /** Files with the same content, more than one of each. Only what is in the list: the save folder may hold files that are none of this app's. */
 @Composable
 fun CopiesDialog(lib: Library, onClose: () -> Unit) {
@@ -264,16 +296,7 @@ fun CopiesDialog(lib: Library, onClose: () -> Unit) {
             .map { g -> g.sortedWith(compareBy({ it.name.length }, { it.name })) }
     }
     val extra = groups?.flatMap { it.drop(1) }.orEmpty()
-    fun clean() {
-        var left = 0
-        for (g in groups.orEmpty()) for (copy in g.drop(1)) {
-            if (!lib.host.delete(copy)) { left++; continue }
-            lib.items.filter { i -> i.files.any { it.at == copy.at } }.forEach { i -> i.files = i.files.map { if (it.at == copy.at) g[0] else it }.distinctBy { it.at } }
-        }
-        lib.save()
-        lib.host.say(if (left == 0) "같은 파일 ${extra.size}개를 정리했습니다" else "${left}개는 지우지 못했습니다")
-        onClose()
-    }
+    fun clean() { lib.removeCopies(groups.orEmpty()); onClose() }
     AlertDialog(
         onClose, containerColor = p.back,
         title = { Text("같은 파일 정리", fontSize = 18.sp, fontWeight = FontWeight.Bold) },

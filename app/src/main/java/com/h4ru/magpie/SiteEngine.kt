@@ -62,7 +62,7 @@ class SiteEngine(context: Context) {
         quit(id) // of an app that was ended
         val cookies = File(app.work, "$id.cookies")
         try {
-            val post = withContext(Dispatchers.IO) { Posts.load(url, want.height, sound) }
+            val post = withContext(Dispatchers.IO) { Posts.load(url, want.height, sound, Session::cookies) }
             post?.let { listener.title(it.title) }
             val request = YoutubeDLRequest(post?.videos ?: listOf(url))
             for ((option, argument) in Ytdlp.pairs(Ytdlp.options(want, "${work.absolutePath}/${post?.name ?: "%(extractor_key)s_%(id).60s"}_%(autonumber)s.%(ext)s", live))) {

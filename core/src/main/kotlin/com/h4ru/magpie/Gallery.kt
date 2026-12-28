@@ -70,6 +70,7 @@ object Gallery {
             has("Unsupported URL", "No suitable extractor") -> null
             has("AuthRequired", "AuthenticationError", "login", "cookies", "401 ", "accounts/login") -> "${site ?: "이 사이트"} 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요"
             has("NotFoundError", "404 ", "not found") -> "삭제됐거나 볼 수 없는 글입니다"
+            has("ConnectionError", "Max retries exceeded", "NameResolutionError", "ConnectTimeout") -> Ytdlp.OFFLINE
             has("429 ") -> "사이트가 요청이 너무 많다고 합니다. 잠시 뒤 다시 시도해 주세요"
             else -> null
         }

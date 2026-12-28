@@ -66,6 +66,9 @@ object Desk : Host {
         return Got(got.files.map { look(it.path) }, got.partial)
     }
 
+    override fun cookies(domain: String): String? = Paths.cookieFile(domain).takeIf { it.isFile }?.let { f -> runCatching { f.readLines() }.getOrNull() }
+        ?.map { it.split('\t') }?.filter { it.size == 7 }?.joinToString("; ") { "${it[5]}=${it[6]}" }
+
     override suspend fun ask(url: String, options: List<String>): String = Engine.ask(url, options)
     override suspend fun ffmpeg(args: List<String>, line: (String) -> Unit) = Ffmpeg.run(args, line)
     override fun pieces(work: String) = File(Paths.work, work).walk().filter { it.isFile }.sumOf { it.length() }
@@ -132,7 +135,7 @@ object Desk : Host {
     @Volatile private var last: String? = null
 
     /** While the setting is on, downloads links that get copied. Other text with a link in it is left alone. */
-    suspend fun watchClipboard() {
+    suspend fun watchClipboard(show: () -> Unit) {
         var was = false
         while (true) {
             if (lib.prefs.clip) {
@@ -142,6 +145,7 @@ object Desk : Host {
                     // A whole account is never downloaded without asking what of it.
                     val (lists, posts) = Links.list(text).partition(Links::isList)
                     lists.forEach { lib.ask(listOf(it)) }
+                    if (lists.isNotEmpty()) show() // the window may be in the tray, and the question is in it
                     lib.add(posts.filter { l -> lib.items.none { it.key == Links.key(l) } }, lib.prefs.want)
                 }
                 if (text != null) last = text

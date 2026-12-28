@@ -18,11 +18,11 @@ object Posts {
     /** One name for the post, whichever of its addresses is given. */
     fun key(url: String): String? = Threads.code(url)?.let { "threads:$it" } ?: Community.id(url)?.let { "youtube:$it" } ?: Boards.find(url)?.let { "${it.board.site}:${it.id}".lowercase() }
 
-    /** Null for a link that is not one of these. Blocks. [height]: the largest video wanted. */
-    fun load(url: String, height: Int?, sound: Boolean): Post? {
+    /** Null for a link that is not one of these. Blocks. [height]: the largest video wanted. [cookies]: the user's own for a domain, as a browser sends them. */
+    fun load(url: String, height: Int?, sound: Boolean, cookies: (String) -> String? = { null }): Post? {
         val post = when {
             Threads.isHere(url) -> Threads.load(url, height)
-            Community.id(url) != null -> Community.load(Community.id(url)!!)
+            Community.id(url) != null -> Community.load(Community.id(url)!!, cookies("youtube.com"))
             else -> Boards.load(Boards.find(url) ?: return null)
         }
         if (sound && post.videos.isEmpty()) throw DownloadException("이 글에는 소리를 꺼낼 영상이 없습니다")
@@ -49,24 +49,37 @@ object Posts {
     /** [url] over an encrypted connection, as browsers ask for what is on an encrypted page. Android allows no other. */
     internal fun secure(url: String) = if (url.startsWith("http://", true)) "https://" + url.substring(7) else url
 
-    private fun open(url: String, agent: String) = (URL(secure(url)).openConnection() as HttpURLConnection).apply {
+    private fun open(url: String, agent: String, more: Map<String, String> = emptyMap()) = (URL(secure(url)).openConnection() as HttpURLConnection).apply {
         connectTimeout = 15_000
         readTimeout = 20_000
         setRequestProperty("User-Agent", agent)
         // Without all of these a Threads page comes empty and gets its posts with scripts.
-        for ((name, value) in listOf("Accept" to "text/html", "Accept-Language" to "ko,en;q=0.8", "Sec-Fetch-Mode" to "navigate", "Sec-Fetch-Dest" to "document", "Sec-Fetch-Site" to "none")) setRequestProperty(name, value)
+        for ((name, value) in listOf("Accept" to "text/html", "Accept-Language" to "ko,en;q=0.8", "Sec-Fetch-Mode" to "navigate", "Sec-Fetch-Dest" to "document", "Sec-Fetch-Site" to "none") + more.toList()) setRequestProperty(name, value)
     }
 
+    /** What [url] answers to [body]. */
+    internal fun answer(url: String, body: String, site: String, more: Map<String, String>): String = try {
+        val c = open(url, "Mozilla/5.0", more + ("Content-Type" to "application/json"))
+        try {
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.outputStream.use { it.write(body.toByteArray()) }
+            if (c.responseCode == 429) throw busy(site)
+            if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
+            String(c.inputStream.use { it.readBytes() })
+        } finally { c.disconnect() }
+    } catch (e: IOException) { throw DownloadException("${Ytdlp.OFFLINE} (${e.message})") }
+
     /** What a browser would be given at [url]. */
-    internal fun page(url: String, agent: String = "Mozilla/5.0", site: String, moves: Int = 5): String = try {
-        val c = open(url, agent)
+    internal fun page(url: String, agent: String = "Mozilla/5.0", site: String, moves: Int = 5, more: Map<String, String> = emptyMap()): String = try {
+        val c = open(url, agent, more)
         try {
             when (val code = c.responseCode) {
                 200 -> {}
                 // The older Java does not follow these by itself.
                 307, 308 -> URL(URL(url), c.getHeaderField("Location") ?: throw IOException("HTTP $code")).toString().let { to ->
                     if (moves == 0 || !to.startsWith("https://")) throw IOException("HTTP $code")
-                    return page(to, agent, site, moves - 1)
+                    return page(to, agent, site, moves - 1, more.takeIf { Links.host(to) == Links.host(url) }.orEmpty())
                 }
                 404, 410 -> throw DownloadException("지워졌거나 없는 글입니다")
                 401, 403 -> throw DownloadException("${site}에서 글을 보여 주지 않습니다. 로그인해야 보이는 글이거나 접속이 막혔을 수 있습니다")

@@ -114,6 +114,9 @@ interface Host {
     /** What gallery-dl says. */
     suspend fun askGallery(url: String, options: List<String>): String
 
+    /** The user's own for [domain], as a browser sends them. */
+    fun cookies(domain: String): String? = null
+
     /** Exit code and output. */
     suspend fun ffmpeg(args: List<String>, line: (String) -> Unit): Pair<Int, String>
     /** Bytes in the folder [Item.work], where [download] keeps what it has until all is there. */
@@ -369,12 +372,13 @@ class Library(val host: Host) {
                 // While it still counts as running, or another that ends now would tell of all but this one.
                 val gathers = item.auto && !item.paused && item.error != STOPPED
                 if (gathers) synchronized(this@Library) { fresh += item }
-                item.running = false
                 item.progress = null
                 item.stop = null
                 val broken = item.paused || item.error.let { it != null && !Ytdlp.full(it) }
                 item.left = item.work?.takeIf { broken }?.let(host::pieces) ?: 0
                 if (item.left == 0L) drop(item)
+                // Last: from here on it may be started again, with a folder of its own that is not to be dropped.
+                item.running = false
                 save()
                 if (gathers) { if (!closing) tell() }
                 else if (!item.paused) host.finished(item)

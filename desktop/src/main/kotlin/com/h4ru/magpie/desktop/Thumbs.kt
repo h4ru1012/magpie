@@ -3,7 +3,6 @@ package com.h4ru.magpie.desktop
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import java.io.File
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -28,8 +27,6 @@ object Thumbs {
             Ffmpeg.program, "-v", "error", "-nostdin", *seek, "-i", file.path, "-frames:v", "1",
             "-vf", scale, "-f", "image2pipe", "-c:v", "png", "-",
         ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-        val bytes = p.inputStream.readAllBytes()
-        if (!p.waitFor(10, TimeUnit.SECONDS)) p.destroyForcibly()
-        bytes.takeIf { it.isNotEmpty() }?.decodeToImageBitmap()
+        Ffmpeg.output(p)?.takeIf { it.isNotEmpty() }?.decodeToImageBitmap()
     }.getOrNull()
 }

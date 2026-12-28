@@ -148,13 +148,19 @@ fun MainScreen(lib: Library, shell: Shell, name: String, hint: String, pasteStar
         shell.viewing?.let { (item, index) -> key(item) { Viewer(lib, shown, item, index) { shell.viewing = null } } }
     }
 
+    Questions(lib)
+    shell.dialog?.invoke()
+}
+
+/** What the user has to answer before something is downloaded or saved. It has to be on every page: the links may come from outside. */
+@Composable
+fun Questions(lib: Library) {
     lib.found?.let { found -> key(found) { FoundDialog(lib, found) } }
     lib.asking.let { asking -> if (asking.isNotEmpty()) key(asking) { WantDialog(lib, asking, lib::asked) { links, w -> lib.asked(); lib.take(links, w) } } }
     lib.again?.let { (links, want) ->
         Ask("전에 받은 링크입니다", if (links.size == 1) "파일이 아직 있습니다. 하나 더 받을까요?" else "${links.size}개는 전에 받았고 파일이 아직 있습니다. 하나씩 더 받을까요?", "다시 받기", lib::answered) { lib.answered(); lib.add(links, want) }
     }
     lib.items.firstOrNull { it.choice != null }?.let { item -> item.choice?.let { PickDialog(lib.host, item.shown, it) { item.job?.cancel() } } }
-    shell.dialog?.invoke()
 }
 
 @Composable

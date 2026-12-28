@@ -36,4 +36,16 @@ class CommunityTest {
         assertEquals(listOf("https://yt3.ggpht.com/p4=s0"), Community.read(page(shared), id)!!.photos)
         assertNull(Community.read(page(), id)); assertNull(Community.read("<html></html>", id)); assertNull(Community.read("ytInitialData = {broken", id))
     }
+
+    @Test fun allPostsOfAChannel() {
+        for (u in listOf("https://www.youtube.com/@NASA/posts", "https://youtube.com/@NASA/community/", "https://m.youtube.com/channel/UCabc/posts?x=1")) assertEquals(u, true to true, Links.isList(u) to Community.isTab(u))
+        assertEquals("https://www.youtube.com/@NASA/posts", Community.tab("https://www.youtube.com/@NASA/videos?a=1"))
+        assertNull(Community.tab("https://www.youtube.com/post/$id")); assertNull(Community.tab("https://www.youtube.com/watch?v=jNQXAC9IVRw"))
+        fun thread(id: String, media: String) = """{"backstagePostThreadRenderer":{"post":${post(id, media)}}}"""
+        fun next(token: String) = """{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"$token"}}}}"""
+        val all = linkedMapOf<String, Listing.Entry>()
+        val o = org.json.JSONObject("""{"a":[${thread("UgkxAAAAAAAAAA", ""","backstageAttachment":{"backstageImageRenderer":{${image(1)}}}""")},${thread("UgkxWORDSONLY0", "")},${thread("UgkxBBBBBBBBBB", ""","backstageAttachment":{"videoRenderer":{"videoId":"sdqmf-ZuWJ4"}}""")},${next("right")}],"header":[${next("wrong")}]}""")
+        assertEquals("right", Community.page(o, all))
+        assertEquals(listOf("https://www.youtube.com/post/UgkxAAAAAAAAAA" to "[사진] 첫 줄", "https://www.youtube.com/post/UgkxBBBBBBBBBB" to "[영상] 첫 줄"), all.values.map { it.url to it.title })
+    }
 }

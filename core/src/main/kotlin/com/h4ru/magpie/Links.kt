@@ -94,7 +94,7 @@ object Links {
 
     private val LISTS = listOf(
         Regex("""youtube\.com/playlist\?.*""", RegexOption.IGNORE_CASE),
-        Regex("""youtube\.com/(@[^/?#]+|channel/[^/?#]+|c/[^/?#]+|user/[^/?#]+)(/(videos|shorts|streams|featured|playlists)?)?([?#].*)?""", RegexOption.IGNORE_CASE),
+        Regex("""youtube\.com/(@[^/?#]+|channel/[^/?#]+|c/[^/?#]+|user/[^/?#]+)(/((videos|shorts|streams|featured|playlists|posts|community)/?)?)?([?#].*)?""", RegexOption.IGNORE_CASE),
         Regex("""tiktok\.com/@[^/?#]+/?([?#].*)?""", RegexOption.IGNORE_CASE),
         Regex("""vimeo\.com/(showcase|channels|album)/[^/?#]+/?([?#].*)?""", RegexOption.IGNORE_CASE),
         Regex("""soundcloud\.com/[^/?#]+(/(tracks|sets/[^/?#]+|albums|sets))?/?([?#].*)?""", RegexOption.IGNORE_CASE),
@@ -105,7 +105,7 @@ object Links {
     )
 
     /** Whether [url] is known to be a whole account or playlist and not one post. */
-    fun isList(url: String): Boolean = plain(url).let { u -> LISTS.any { it.matches(u) } }
+    fun isList(url: String): Boolean = Community.id(url) == null && plain(url).let { u -> LISTS.any { it.matches(u) } }
 
     private val GROWING = Regex("""(?:youtube\.com/playlist\?(?!(?:.*&)?list=UU).*|soundcloud\.com/[^/?#]+/sets/.+|vimeo\.com/(?:showcase|album)/.+)""", RegexOption.IGNORE_CASE)
 

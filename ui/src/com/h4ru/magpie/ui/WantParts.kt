@@ -37,6 +37,7 @@ import com.h4ru.magpie.Posts
 import com.h4ru.magpie.TweetParser
 import com.h4ru.magpie.Naming
 import com.h4ru.magpie.Sieve
+import com.h4ru.magpie.Community
 import com.h4ru.magpie.Want
 import kotlinx.coroutines.CancellationException
 
@@ -133,6 +134,9 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
                     why?.let { Text(it, Modifier.padding(start = 20.dp, bottom = 8.dp), color = p.muted, fontSize = 12.sp) }
                     if (entries.isEmpty()) IN_LIST.find(url.orEmpty())?.takeIf { "youtu" in url.orEmpty() && !Links.isList(url.orEmpty()) }?.let { m ->
                         SettingRow("이 재생목록에서 고르기") { listing = null; url = "https://www.youtube.com/playlist?list=${m.groupValues[1]}" }
+                    }
+                    url?.takeIf { !Community.isTab(it) }?.let(Community::tab)?.let { posts ->
+                        SettingRow("이 채널의 게시물에서 고르기") { listing = null; chosen = emptySet(); url = posts }
                     }
                     SettingChoice("종류", want.sound, listOf(false, true), { if (it) "소리만" + (listing?.sound?.takeIf { s -> s > 0 }?.let { s -> " · 약 ${sizeText(s)}" }.orEmpty()) else "영상·사진" }) { want = want.copy(sound = it) }
                     if (!want.sound) {

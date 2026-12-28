@@ -97,7 +97,7 @@ fun main(args: Array<String>) {
         }
         LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Local.start(::show) { javax.swing.SwingUtilities.invokeLater(::quit) } } }
         LaunchedEffect(Unit) { Updater.watch() }
-        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Desk.watchClipboard() } }
+        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Desk.watchClipboard(::show) } }
         LaunchedEffect(Unit) { while (true) { withContext(Dispatchers.Default) { Desk.lib.subs.look() }; delay(10 * 60_000L) } }
     }
     // Do not wait for a download thread: the installer may be waiting for this process to end.
@@ -236,6 +236,7 @@ private fun SettingsPage(shell: Shell, onBack: () -> Unit) {
             Updater.version?.let { SettingTitle("버전 $it") }
         }
     }
+    Questions(lib)
     shell.dialog?.invoke()
 }
 

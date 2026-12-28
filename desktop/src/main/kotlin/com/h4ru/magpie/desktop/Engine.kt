@@ -100,7 +100,7 @@ object Engine {
         // yt-dlp rewrites the cookie file it is given, so every download gets its own copy.
         val jar = File(Paths.work, "${Paths.runName()}.cookies")
         try {
-            val post = withContext(Dispatchers.IO) { Posts.load(url, want.height, sound) }
+            val post = withContext(Dispatchers.IO) { Posts.load(url, want.height, sound, Desk::cookies) }
             post?.let { listener.title(it.title) }
             val login = Login.forUrl(url)
             val cookies = login?.let { Paths.cookieFile(it.domain) }?.takeIf { useLogin && it.isFile }?.let { Paths.privately(jar, it.readBytes()) }

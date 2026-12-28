@@ -208,6 +208,7 @@ class Phone private constructor(private val app: Context) : Host {
         return Got(got, partial)
     }
 
+    override fun cookies(domain: String): String? = Session.cookies(domain)
     override suspend fun ask(url: String, options: List<String>): String = sites.ask(url, options)
     override suspend fun askGallery(url: String, options: List<String>): String = sites.askGallery(url, options)
     override suspend fun hash(file: Kept): String? = downloads.hash(Uri.parse(file.at))

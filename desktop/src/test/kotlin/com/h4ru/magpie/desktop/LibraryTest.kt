@@ -33,6 +33,7 @@ import com.h4ru.magpie.ui.Making
 import com.h4ru.magpie.ui.UpdateBanner
 import com.h4ru.magpie.ui.Viewer
 import com.h4ru.magpie.ui.convert
+import com.h4ru.magpie.ui.removeCopies
 import com.h4ru.magpie.ui.backup
 import com.h4ru.magpie.ui.restoreBackup
 import java.io.File
@@ -394,5 +395,48 @@ class LibraryTest {
         assertNull(lib.found)
         assertEquals(3, lib.items.size)
         assertTrue(!lib.offer("없음"))
+    }
+
+    @Test fun aSubscriptionWithoutAConnectionIsLookedAtSoonAgain() = runBlocking {
+        var said = "ERROR: Unable to download webpage: timed out"
+        val lib = Library(object : Fake() {
+            override suspend fun ask(url: String, options: List<String>) = if ("/shorts/" in url) """{"title":"s","duration":${if ("long" in url) 90 else 20}}""" else said
+            override suspend fun askGallery(url: String, options: List<String>) = "Unsupported URL"
+        })
+        fun videos(vararg id: String) = """{"title":"c","entries":[${id.joinToString(",") { """{"_type":"url","url":"https://www.youtube.com/shorts/$it","title":"$it"}""" }}]}"""
+        lib.subs.read("""[{"url":"https://www.youtube.com/@a","title":"a","seen":["youtube:old00000000"],"looked":5,"sieve":{"least":60,"shorts":true}}]""")
+        lib.subs.look()
+        assertEquals(5L, lib.subs.all[0].looked)
+        assertTrue(lib.subs.all[0].error!!.startsWith("사이트에 연결하지 못했습니다"))
+        said = videos("long0000000", "brief000000", "old00000000")
+        lib.subs.look()
+        assertTrue(lib.subs.all[0].looked > 5)
+        assertEquals(listOf("https://www.youtube.com/shorts/long0000000"), lib.items.map { it.url })
+    }
+
+    @Test fun copiesThatAndroidAsksAboutAreRemoved() = runBlocking {
+        val gone = mutableSetOf<String>()
+        var allowed = false
+        var asked = 0
+        val lib = Library(object : Fake() {
+            override fun exists(file: Kept) = file.at !in gone
+            override fun delete(file: Kept) = allowed && gone.add(file.at)
+            override suspend fun insist(files: List<Kept>): Boolean { asked += files.size; allowed = true; return true }
+        })
+        val (a, b, c) = listOf("a", "b", "c").map { Kept(it, it, Kind.PHOTO, 1) }
+        lib.addSaved(listOf(Item("https://a.com/1", Want()).apply { files = listOf(a) }, Item("https://a.com/2", Want()).apply { files = listOf(b, c) }))
+        lib.removeCopies(listOf(listOf(a, b))).join()
+        assertEquals(1, asked)
+        assertEquals(setOf("b"), gone.toSet())
+        assertEquals(listOf(listOf(a), listOf(a, c)), lib.items.map { it.files })
+    }
+
+    @Test fun aProgramThatDoesNotEndIsNotWaitedFor() {
+        val p = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, "-version").start()
+        assertTrue(Ffmpeg.output(p) != null)
+        val hangs = if (Paths.windows) ProcessBuilder("ping", "-n", "30", "127.0.0.1") else ProcessBuilder("sleep", "30")
+        val began = System.nanoTime()
+        assertNull(Ffmpeg.output(hangs.start(), 1))
+        assertTrue(System.nanoTime() - began < 5_000_000_000L)
     }
 }

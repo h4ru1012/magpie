@@ -19,6 +19,9 @@ object Session {
         CookieManager.getInstance().getCookie(url).orEmpty()
             .split(';').any { it.trim().startsWith("$cookie=") && it.substringAfter('=').isNotBlank() }
 
+    /** As a browser sends them. */
+    fun cookies(domain: String): String? = CookieManager.getInstance().getCookie("https://www.$domain")
+
     /** When the login ends, in milliseconds; null when that is not known. */
     fun until(url: String, cookie: String): Long? = if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) null
         else CookieManagerCompat.getCookieInfo(CookieManager.getInstance(), url).firstOrNull { it.startsWith("$cookie=") }?.let { Cookies.until(it, System.currentTimeMillis()) }

@@ -12,6 +12,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -118,7 +119,7 @@ object BrowserLogin {
             // Ends when the browser stops answering, which is when its window was closed. The
             // process started above says nothing: a browser may hand over to another one.
             while (true) {
-                val mine = siteCookies(browser, login)
+                val mine = try { siteCookies(browser, login) } catch (_: TimeoutException) { log("no answer yet"); continue } // busy, but still there
                 if (mine == null) {
                     log("window closed")
                     if (login.cookie.isNotEmpty() || last.isEmpty()) return@withContext Result.Closed
@@ -130,7 +131,7 @@ object BrowserLogin {
                 if (names != seen) { seen = names; log("cookies: ${names.sorted().joinToString(" ")}") } // names only, never values
                 if (mine.any { it.optString("name") == login.cookie && it.optString("value").isNotEmpty() }) {
                     delay(1500) // the site sets a few more right after
-                    write(Paths.cookieFile(login.domain), siteCookies(browser, login) ?: mine)
+                    write(Paths.cookieFile(login.domain), runCatching { siteCookies(browser, login) }.getOrNull() ?: mine)
                     log("done")
                     return@withContext Result.Done
                 }
@@ -150,9 +151,9 @@ object BrowserLogin {
 
     private val snapRoot = File(System.getProperty("user.home"), "snap/chromium/common/magpie-login")
 
-    /** Null when the browser is gone. */
+    /** Null when the browser is gone. Throws a [TimeoutException] when it only does not answer. */
     private fun siteCookies(cdp: Cdp, login: Login): List<JSONObject>? {
-        val all = runCatching { cdp.call("Storage.getCookies").getJSONArray("cookies") }.getOrNull() ?: return null
+        val all = try { cdp.call("Storage.getCookies").getJSONArray("cookies") } catch (e: TimeoutException) { throw e } catch (_: Exception) { return null }
         return (0 until all.length()).map { all.getJSONObject(it) }.filter { matches(it.optString("domain"), login.domain) }
     }
 
@@ -200,8 +201,10 @@ object BrowserLogin {
         fun call(method: String): JSONObject {
             val id = ids.incrementAndGet()
             val reply = CompletableFuture<JSONObject>().also { replies[id] = it }
-            socket.sendText(JSONObject().put("id", id).put("method", method).put("params", JSONObject()).toString(), true)
-            val msg = reply.get(5, TimeUnit.SECONDS)
+            // On a connection that was closed no reply comes any more, only this fails.
+            socket.sendText(JSONObject().put("id", id).put("method", method).put("params", JSONObject()).toString(), true).whenComplete { _, e -> if (e != null) reply.completeExceptionally(e) }
+            if (socket.isInputClosed) reply.completeExceptionally(IllegalStateException("closed"))
+            val msg = try { reply.get(5, TimeUnit.SECONDS) } finally { replies.remove(id) }
             msg.optJSONObject("error")?.let { throw IllegalStateException(it.optString("message")) }
             return msg.optJSONObject("result") ?: JSONObject()
         }
