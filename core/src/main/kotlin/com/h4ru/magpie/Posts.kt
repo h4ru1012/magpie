@@ -13,15 +13,16 @@ class Post(val name: String, val info: Info, val videos: List<String>, val photo
 
 /** Sites that many use but that neither yt-dlp nor gallery-dl knows. */
 object Posts {
-    fun isHere(url: String) = Threads.isHere(url) || Boards.find(url) != null
+    fun isHere(url: String) = Threads.isHere(url) || Community.id(url) != null || Boards.find(url) != null
 
     /** One name for the post, whichever of its addresses is given. */
-    fun key(url: String): String? = Threads.code(url)?.let { "threads:$it" } ?: Boards.find(url)?.let { "${it.board.site}:${it.id}".lowercase() }
+    fun key(url: String): String? = Threads.code(url)?.let { "threads:$it" } ?: Community.id(url)?.let { "youtube:$it" } ?: Boards.find(url)?.let { "${it.board.site}:${it.id}".lowercase() }
 
     /** Null for a link that is not one of these. Blocks. [height]: the largest video wanted. */
     fun load(url: String, height: Int?, sound: Boolean): Post? {
         val post = when {
             Threads.isHere(url) -> Threads.load(url, height)
+            Community.id(url) != null -> Community.load(Community.id(url)!!)
             else -> Boards.load(Boards.find(url) ?: return null)
         }
         if (sound && post.videos.isEmpty()) throw DownloadException("이 글에는 소리를 꺼낼 영상이 없습니다")
