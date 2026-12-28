@@ -110,4 +110,24 @@ class FilesTest {
         assertEquals(listOf("Instagram_x", "Instagram_x", "강의_2"), listOf("Instagram_x_00001.jpg", "Instagram_x_00002.mp4", "강의_2.mp4").map(::together))
         assertEquals(listOf(true, true, true, false, false), listOf("a.MP4", "a.jpg", "a.m4a", "a.exe", "a").map(::isMedia))
     }
+
+    @Test fun chaptersAndCovers() {
+        val dir = java.nio.file.Files.createTempDirectory("magpie").toFile()
+        try {
+            fun put(vararg names: String) = names.forEach { java.io.File(dir, it).writeText(it) }
+            put("Y_a_00001_cover.jpg")
+            assertEquals(emptyList<String>(), results(dir, false, true).map { it.name })
+            put("Y_a_00001.mp4", "Y_a_00001_ch001.mp4", "Y_a_00002.mp4")
+            assertEquals(listOf("Y_a_00001.mp4", "Y_a_00002.mp4", "Y_a_00001_cover.jpg"), results(dir, false, true).map { it.name })
+            put("Y_a_00001_ch002.mp4")
+            val split = results(dir, false, true)
+            assertEquals(listOf("Y_a_00001_ch001.mp4", "Y_a_00001_ch002.mp4", "Y_a_00002.mp4", "Y_a_00001_cover.jpg"), split.map { it.name })
+            // Broken off in the middle: the whole one is kept too.
+            assertTrue("Y_a_00001.mp4" in results(dir, false, false).map { it.name })
+            val infos = mapOf("00001" to Info("Youtube", "a", "제목", chapters = listOf("처음", "끝/뒤")), "00002" to Info("Youtube", "b", "제목"))
+            fun names(n: Naming) = ready(split, infos, Info("", ""), Want(naming = n), dir).map { it.name }
+            assertEquals(listOf("제목_01 처음.mp4", "제목_02 끝 뒤.mp4", "제목_2.mp4", "제목_표지.jpg"), names(Naming.TITLE))
+            assertEquals(listOf("Y_a_00001_01 처음.mp4", "Y_a_00001_02 끝 뒤.mp4", "Y_a_00002.mp4", "Y_a_00001_표지.jpg"), names(Naming.ID))
+        } finally { dir.deleteRecursively() }
+    }
 }

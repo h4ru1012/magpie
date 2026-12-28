@@ -48,14 +48,21 @@ data class Want(
     val rate: Int = 0,
     val naming: Naming = Naming.ID,
     val folders: Folders = Folders.NONE,
+    /** YouTube: without the advertisements that its viewers have marked at sponsor.ajay.app. */
+    val skip: Boolean = false,
+    /** One file for each chapter. */
+    val chapters: Boolean = false,
+    /** The picture that stands for the video, as large as there is one. */
+    val cover: Boolean = false,
 ) {
     val cut get() = from != null || to != null
 
     /** Whether what was begun for [other] can be gone on with for this. */
-    fun continues(other: Want) = sound == other.sound && height == other.height && subs == other.subs && from == other.from && to == other.to
+    fun continues(other: Want) = sound == other.sound && height == other.height && subs == other.subs && from == other.from && to == other.to && skip == other.skip && chapters == other.chapters
 
     fun json(): JSONObject = JSONObject().put("sound", sound).put("height", height ?: 0).put("subs", subs).put("from", from).put("to", to)
         .put("text", text).put("live", live).put("pick", pick).put("hidden", hidden).put("rate", rate).put("naming", naming.name).put("folders", folders.name)
+        .put("skip", skip).put("chapters", chapters).put("cover", cover)
 
     companion object {
         val HEIGHTS = listOf(null, 2160, 1440, 1080, 720, 480, 360)
@@ -67,6 +74,7 @@ data class Want(
             o.optBoolean("text"), o.optBoolean("live"), o.optBoolean("pick"), o.optBoolean("hidden"), o.optInt("rate"),
             Naming.entries.firstOrNull { it.name == o.optString("naming") } ?: Naming.ID,
             Folders.entries.firstOrNull { it.name == o.optString("folders") } ?: Folders.NONE,
+            o.optBoolean("skip"), o.optBoolean("chapters"), o.optBoolean("cover"),
         )
 
         private val TIME = Regex("""(?:(?:(\d+):)?(\d{1,2}):)?(\d+)""")
@@ -90,6 +98,8 @@ data class Info(
     /** 20261222 */
     val date: String = "",
     val text: String = "", val url: String = "",
+    /** The names of the parts the video was split into. */
+    val chapters: List<String> = emptyList(),
 ) {
     /**
      * The name for a file whose working name is [old], which is kept when the wanted parts are unknown.

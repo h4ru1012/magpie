@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.h4ru.magpie.Kind
 import com.h4ru.magpie.Links
 import com.h4ru.magpie.kindOf
+import kotlinx.coroutines.launch
 
 /** What the main screen shows besides the list. Outside the screen, because Android's back button works on it. */
 class Shell {
@@ -307,6 +308,7 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
     if (item.running) return buildList {
         // What is on air cannot be gone on with later.
         item.stop.let { stop -> if (stop != null) add(Action("멈추고 저장", run = stop)) else if (item.choice == null) add(Action("잠시 멈추기") { lib.pause(item) }) }
+        if (item.asleep) add(Action("지금 받기") { item.now = true })
         if (lib.place(item) > 1) add(Action("먼저 받기") { lib.move(item, true) })
         if (lib.place(item) > 0) add(Action("나중에 받기") { lib.move(item, false) })
     }
@@ -314,6 +316,7 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
     return buildList {
         if (item.linked && (item.error != null || item.partial)) add(Action(if (item.left > 0) "이어받기" else if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { lib.start(item) })
         if (item.linked && item.error == null && !item.partial && !there) add(Action(if (item.paused) "이어받기" else "다시 받기") { lib.start(item) })
+        if (item.error != null) add(Action("오류 복사", more = item.files.isNotEmpty()) { host.scope.launch { host.copy(lib.report(item)); host.say("앱 버전과 오류를 복사했습니다. 로그인 정보는 들어 있지 않습니다") } })
         if (there) add(Action("열기") { view(lib, shell, item) })
         if (there) addAll(host.actions(listOf(item)))
         add(Action(if (item.fav) "즐겨찾기 풀기" else "즐겨찾기", more = true) { lib.change(item) { fav = !fav } })

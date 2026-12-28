@@ -74,4 +74,30 @@ class YtdlpTest {
         val p = Ytdlp.read("[download]  75.0% of 4.00GiB at 1MiB/s") as Ytdlp.Line.Progress
         assertEquals(1L shl 30, p.left)
     }
+
+    @Test fun broadcastsThatHaveNotBegun() {
+        fun said(t: String) = Ytdlp.explain("ERROR: [youtube] a: $t", "https://youtu.be/a")
+        assertEquals("아직 시작하지 않은 방송입니다. 약 3시간 뒤 시작합니다", said("This live event will begin in 3 hours."))
+        assertEquals(listOf(30, 10, 1, 1, 30), listOf("will begin in 3 hours", "Premieres in 21 minutes", "will begin in 1 minute", "will begin in a few moments", "Premieres in 2 days").map { Ytdlp.again(said(it)) })
+        assertTrue(Ytdlp.upcoming(said("will begin in a few moments")) && !Ytdlp.upcoming(Ytdlp.ON_AIR) && Ytdlp.waiting(said("will begin in 5 minutes")))
+    }
+
+    @Test fun extrasThatFailAreLeftOut() {
+        val want = Want(subs = true, skip = true, chapters = true, cover = true)
+        assertEquals(want.copy(skip = false), Ytdlp.less("ERROR: Postprocessing: Unable to communicate with SponsorBlock API: timed out", want))
+        assertEquals(want.copy(subs = false), Ytdlp.less("ERROR: Unable to download video subtitles for 'ko'", want))
+        assertEquals(null, Ytdlp.less("ERROR: Video unavailable", want))
+        val o = Ytdlp.options(want, "C:/a b/Y_%(id)s_%(autonumber)s.%(ext)s")
+        assertTrue("chapter:C:/a b/Y_%(id)s_%(autonumber)s_ch%(section_number)03d.%(ext)s" in o && "thumbnail:C:/a b/Y_%(id)s_%(autonumber)s_cover.%(ext)s" in o)
+        // Chapters and marks are those of the whole video.
+        Ytdlp.options(want.copy(from = 3), "x").let { assertTrue("--split-chapters" !in it && "--sponsorblock-remove" !in it && "--write-thumbnail" in it) }
+        assertEquals(Ytdlp.Line.Chapters("00001", listOf("가", "나")), Ytdlp.read("""MAGPIECHAPTERS|00001|[{"title":"가"},{"title":"나"}]"""))
+    }
+
+    @Test fun reportsTellNothingAboutTheUser() {
+        val r = Report.of("까치 1", "https://me:pw@a.com/v?v=1&token=abc&no=2#x", "받지 못했습니다: C:\\Users\\kim\\a.mp4",
+            "ERROR: https://cdn.a.com/x.mp4?sig=SECRET failed\nCookie: auth_token=abcdef\n/home/lee/x ${"k".repeat(60)}")
+        for (bad in listOf("pw", "abc", "kim", "SECRET", "lee", "kkkkk")) assertTrue(bad + " in " + r, bad !in r)
+        assertTrue(r, "https://a.com/v?v=1&no=2" in r)
+    }
 }

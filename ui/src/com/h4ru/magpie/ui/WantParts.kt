@@ -66,7 +66,7 @@ fun <T> SettingChoice(title: String, value: T, all: List<T>, label: (T) -> Strin
 
 /** What both settings pages say about downloads. */
 @Composable
-fun WantSettings(prefs: Prefs) {
+fun WantSettings(prefs: Prefs, /** Whether this device knows when it is charged. */ power: Boolean = false) {
     val want = prefs.want
     fun onWant(w: Want) { prefs.want = w }
     SettingSwitch("받을 때마다 고르기", "링크를 넣으면 화질과 종류를 먼저 묻습니다", prefs.ask) { prefs.ask = !prefs.ask }
@@ -75,9 +75,13 @@ fun WantSettings(prefs: Prefs) {
     SettingSwitch("자막 넣기", "한국어·영어 자막이 있으면 영상 안에 넣습니다", want.subs) { onWant(want.copy(subs = !want.subs)) }
     SettingSwitch("여러 개면 골라서 저장", "글에 사진·영상이 여럿이면 그림을 보고 고릅니다", want.pick) { onWant(want.copy(pick = !want.pick)) }
     SettingSwitch("글 내용도 저장", "제목, 작성자, 본문을 텍스트 파일로 남깁니다", want.text) { onWant(want.copy(text = !want.text)) }
-    SettingSwitch("생방송 녹화", "방송 중인 링크를 끝날 때까지 받습니다", want.live) { onWant(want.copy(live = !want.live)) }
+    SettingSwitch("표지 그림 저장", "영상의 표지(썸네일)를 원래 크기로 함께 저장합니다", want.cover) { onWant(want.copy(cover = !want.cover)) }
+    SettingSwitch("챕터별로 나누기", "챕터가 있는 영상·음악을 챕터마다 파일 하나로 저장합니다", want.chapters) { onWant(want.copy(chapters = !want.chapters)) }
+    SettingSwitch("광고 구간 빼기", "유튜브 영상 속 광고와 인트로를 잘라 냅니다. 이용자들이 표시한 구간(SponsorBlock)을 씁니다", want.skip) { onWant(want.copy(skip = !want.skip)) }
+    SettingSwitch("생방송 녹화", "방송을 끝날 때까지 받습니다. 예정된 방송은 시작할 때까지 기다립니다", want.live) { onWant(want.copy(live = !want.live)) }
     SettingChoice("파일 이름", want.naming, Naming.entries, { it.label }, { it.example }) { onWant(want.copy(naming = it)) }
     SettingChoice("폴더 나누기", want.folders, Folders.entries, { it.label }, { when (it) { Folders.NONE -> "한 폴더에 저장하고 목록으로 봅니다"; Folders.SITE -> "저장 폴더와 첫 화면을 사이트 폴더로 나눕니다"; Folders.AUTHOR -> "사이트 폴더 안에 계정 폴더를 만듭니다" } }) { onWant(want.copy(folders = it)) }
+    SettingChoice("받기 시작하는 때", prefs.start, Start.entries.filter { it != Start.POWER || power }, { it.label }) { prefs.start = it }
     SettingChoice("한 번에 받는 개수", prefs.parallel, listOf(1, 2, 3, 4, 5), { "${it}개" }) { prefs.parallel = it }
     SettingChoice("속도 제한", want.rate, listOf(0, 500, 1000, 2000, 5000, 10000), { if (it == 0) "없음" else if (it < 1000) "초당 ${it}KB" else "초당 ${it / 1000}MB" }) { onWant(want.copy(rate = it)) }
     SettingSwitch("알아서 다시 시도", "연결이 안 되면 1분, 5분, 20분 뒤에 다시 받습니다", prefs.retry) { prefs.retry = !prefs.retry }
@@ -145,6 +149,10 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
                         SettingSwitch("여러 개면 골라서 저장", "그림을 보고 고릅니다", want.pick) { want = want.copy(pick = !want.pick) }
                     }
                     SettingSwitch("글 내용도 저장", "텍스트 파일", want.text) { want = want.copy(text = !want.text) }
+                    SettingSwitch("표지 그림 저장", "원래 크기", want.cover) { want = want.copy(cover = !want.cover) }
+                    SettingSwitch("챕터별로 나누기", "챕터가 있을 때", want.chapters) { want = want.copy(chapters = !want.chapters) }
+                    if (links.any { "youtu" in it }) SettingSwitch("광고 구간 빼기", "이용자들이 표시한 구간", want.skip) { want = want.copy(skip = !want.skip) }
+                    SettingSwitch("생방송 녹화", "시작 전이면 기다립니다", want.live) { want = want.copy(live = !want.live) }
                     if (cutting) {
                         Text("구간만 받기", Modifier.padding(start = 20.dp, top = 12.dp, bottom = 6.dp), fontSize = 15.sp)
                         Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

@@ -78,6 +78,26 @@ object Desk : Host {
     override suspend fun <T> withPath(file: Kept, block: suspend (String) -> T): T = block(file.at)
     override suspend fun keep(item: Item, file: File, name: String): Kept = look(Engine.keep(file, File(item.files.first().at).parentFile, name).path)
 
+    override suspend fun about() = withContext(Dispatchers.IO) { "까치 ${Updater.version ?: "개발판"} · ${System.getProperty("os.name")} ${System.getProperty("os.version")} · yt-dlp ${Tools.version() ?: "없음"}" }
+
+    override var backupFolder by mutableStateOf(Settings.get("backupFolder")?.ifEmpty { null })
+        private set
+
+    override fun chooseBackup() {
+        chooseDir(File(backupFolder ?: System.getProperty("user.home")), "백업 폴더")?.let { backupFolder = it.path; Settings.put("backupFolder", it.path); lib.backupNow() }
+    }
+
+    override fun endBackup() { backupFolder = null; Settings.put("backupFolder", "") }
+
+    override suspend fun writeBackup(name: String, text: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(backupFolder!!)
+            val part = File(dir, "$name.part").apply { writeText(text) }
+            Files.move(part.toPath(), File(dir, name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+            dir.listFiles().orEmpty().filter { Library.BACKUP.matches(it.name) }.sortedByDescending { it.name }.drop(Library.BACKUPS).forEach { it.delete() }
+        }.onFailure { System.err.println("backup: ${it.message}") }.isSuccess
+    }
+
     override fun look(at: String) = File(at).let { Kept(at, it.name, kindOf(it.name), it.length()) }
     override fun exists(file: Kept) = File(file.at).isFile
     override val trash by lazy { runCatching { Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH) }.getOrDefault(false) }

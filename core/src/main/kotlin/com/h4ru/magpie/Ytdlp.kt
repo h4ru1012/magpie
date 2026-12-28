@@ -13,6 +13,9 @@ object Ytdlp {
     /** Starts the line with everything about one file: its number, then JSON. */
     const val INFO = "MAGPIEINFO|"
 
+    /** The same for the names of its chapters, as they are after advertisements were cut out. */
+    const val CHAPTERS = "MAGPIECHAPTERS|"
+
     /**
      * Options before the link. [output] is yt-dlp's -o template; the file's number has to be the last thing in the name.
      * [live]: the link is known to be on air now, see [onAir].
@@ -39,7 +42,11 @@ object Ytdlp {
         // At the chosen resolution prefer what every phone and PC player can play.
         "-S", (want.height?.let { "res:$it" } ?: "res") + ",fps,vcodec:h264,acodec:aac",
         "--merge-output-format", "mp4",
-    ) + (if (want.subs && !live) listOf("--embed-subs", "--sub-langs", "ko,en,ko-.*,en-.*") else emptyList())) + listOf(
+    ) + (if (want.subs && !live) listOf("--embed-subs", "--sub-langs", "ko,en,ko-.*,en-.*") else emptyList())) +
+        // The marks are for the whole video, and so are its chapters.
+        (if (want.skip && !want.cut && !live) listOf("--sponsorblock-remove", "sponsor,selfpromo,intro") else emptyList()) +
+        (if (want.chapters && !want.cut && !live) listOf("--split-chapters", "-o", "chapter:" + output.replace(".%(ext)s", "_ch%(section_number)03d.%(ext)s"), "--print", "after_move:$CHAPTERS%(autonumber)s|%(chapters)j") else emptyList()) +
+        (if (want.cover) listOf("--write-thumbnail", "--convert-thumbnails", "jpg", "-o", "thumbnail:" + output.replace(".%(ext)s", "_cover.%(ext)s")) else emptyList()) + listOf(
         "--print", "before_dl:$MARK%(uploader,channel,extractor_key)s  %(title)s",
         "--print", "before_dl:$INFO%(autonumber)s|%(.{extractor_key,id,title,uploader,uploader_id,channel,upload_date,description,webpage_url})j",
         "--no-simulate",
@@ -64,7 +71,10 @@ object Ytdlp {
         data class Title(val text: String) : Line
         data object Merging : Line
         data object Extracting : Line
+        data object Cutting : Line
+        data object Splitting : Line
         data class About(val number: String, val info: Info) : Line
+        data class Chapters(val number: String, val names: List<String>) : Line
         /** [total] bytes, 0 when unknown. */
         data class Progress(val fraction: Float, val total: Long = 0) : Line {
             /** Bytes still to come. What is here already has taken its room. */
@@ -79,7 +89,10 @@ object Ytdlp {
     fun read(line: String): Line? = when {
         line.startsWith(MARK) -> Line.Title(line.removePrefix(MARK).trim())
         line.startsWith(INFO) -> line.removePrefix(INFO).let { l -> Info.read(l.substringAfter('|'))?.let { Line.About(l.substringBefore('|'), it) } }
+        line.startsWith(CHAPTERS) -> line.removePrefix(CHAPTERS).let { l -> Line.Chapters(l.substringBefore('|'), runCatching { org.json.JSONArray(l.substringAfter('|')) }.getOrNull()?.let { a -> (0 until a.length()).map { a.optJSONObject(it)?.optString("title").orEmpty() } }.orEmpty()) }
         line.startsWith("[Merger]") -> Line.Merging
+        line.startsWith("[ModifyChapters]") -> Line.Cutting
+        line.startsWith("[SplitChapters]") -> Line.Splitting
         line.startsWith("[ExtractAudio]") -> Line.Extracting
         else -> PERCENT.find(line)?.groupValues?.let { (_, done, size, unit) -> done.toFloatOrNull()?.let { Line.Progress((it / 100f).coerceIn(0f, 1f), bytes(size, unit)) } }
     }
@@ -89,8 +102,20 @@ object Ytdlp {
     /** Whether [line] says that a list goes on, or may go on, after the first [MOST]. */
     fun more(line: String): Boolean = ITEMS.find(line)?.destructured?.let { (n, all) -> n.toInt() >= MOST && (all.toIntOrNull() ?: Int.MAX_VALUE) > n.toInt() } ?: false
 
-    /** The video itself came or would have: only its extras failed, so it is worth another try without them. */
-    fun extrasFailed(output: String) = listOf("subtitle", "thumbnail").any { w -> output.lines().any { it.startsWith("ERROR:") && it.contains(w, true) } }
+    /** The video itself came or would have: only its extras failed. Returns [want] without those for another try, null when it was something else. */
+    fun less(output: String, want: Want): Want? {
+        val errors = output.lines().filter { it.startsWith("ERROR:") }
+        fun has(vararg words: String) = errors.any { e -> words.any { e.contains(it, true) } }
+        return want.copy(
+            subs = want.subs && !has("subtitle"),
+            cover = want.cover && !has("thumbnail"),
+            skip = want.skip && !has("SponsorBlock", "Cannot cut video"),
+            chapters = want.chapters && !has("SplitChapters", "split chapter"),
+        ).takeIf { it != want }
+    }
+
+    /** What went wrong in the program's own words, for [Report]. */
+    fun errors(output: String): String = output.lines().filter { it.startsWith("ERROR") || it.startsWith("WARNING") || "][error]" in it }.takeLast(6).joinToString("\n")
 
     /** The post was read but has nothing for yt-dlp, which only knows video. */
     fun noVideo(output: String) = listOf("No video", "no media", "No media").any { output.contains(it) }
@@ -102,7 +127,25 @@ object Ytdlp {
     private const val NOT_YET = "아직 시작하지 않은 방송입니다"
 
     /** Whether what failed with [message] can be downloaded once the broadcast is over. */
-    fun waiting(message: String) = message == ON_AIR || message == NOT_YET
+    fun waiting(message: String) = message == ON_AIR || upcoming(message)
+
+    /** Whether the broadcast that failed with [message] has not begun. */
+    fun upcoming(message: String) = message.startsWith(NOT_YET)
+
+    private val BEGINS = Regex("""(?:will begin in|Premieres in) (\d+) (second|minute|hour|day|month)""", RegexOption.IGNORE_CASE)
+    private val TOLD = Regex("""약 (\d+)(분|시간|일) 뒤""")
+
+    private fun notYet(error: String): String {
+        val (n, unit) = BEGINS.find(error)?.destructured ?: return NOT_YET
+        return NOT_YET + ". 약 " + when (unit.lowercase()) { "minute" -> "${n}분"; "hour" -> "${n}시간"; "day" -> "${n}일"; "month" -> "${n.toInt() * 30}일"; else -> "1분" } + " 뒤 시작합니다"
+    }
+
+    /** In how many minutes to ask again about a broadcast that failed with [message]: often only when it is near. */
+    fun again(message: String): Int {
+        val left = TOLD.find(message)?.destructured?.let { (n, unit) -> n.toInt() * (when (unit) { "분" -> 1; "시간" -> 60; else -> 1440 }) } ?: 2
+        // "In 2 hours" is said until it is one hour and 59 minutes.
+        return (left / 2).coerceIn(1, 30)
+    }
 
     private val RECORDED = Regex("""time=(\d+:\d\d:\d\d)""")
 
@@ -141,7 +184,7 @@ object Ytdlp {
             has("account") && has("terminated", "suspended") -> GONE
             has("NSFW", "authentication is required", "log in", "login", "sign in", "cookies", "account") ->
                 if (site != null) "$site 로그인이 필요합니다. 로그인한 뒤 다시 시도해 주세요" else "로그인이 필요한 영상이라 받을 수 없습니다"
-            has("will begin in", "Premieres in") -> NOT_YET
+            has("will begin", "Premieres in") -> notYet(error)
             has("DRM") -> "복사 방지(DRM)가 걸린 영상이라 받을 수 없습니다"
             noVideo(error) -> "이 링크에는 받을 사진이나 영상이 없습니다"
             has("fragment") -> "영상의 일부를 받을 수 없어 멈췄습니다. 잠시 뒤 다시 시도해 주세요"

@@ -19,7 +19,7 @@ import com.h4ru.magpie.Want
 import com.h4ru.magpie.ready
 import com.h4ru.magpie.finished
 import com.h4ru.magpie.isSound
-import com.h4ru.magpie.withoutCopies
+import com.h4ru.magpie.results
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -126,7 +126,10 @@ object Engine {
                     is Ytdlp.Line.Title -> if (post == null) listener.title(l.text)
                     Ytdlp.Line.Merging -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
                     Ytdlp.Line.Extracting -> { listener.state("소리만 꺼내는 중"); listener.progress(null) }
+                    Ytdlp.Line.Cutting -> { listener.state("광고 구간을 빼는 중"); listener.progress(null) }
+                    Ytdlp.Line.Splitting -> { listener.state("챕터별로 나누는 중"); listener.progress(null) }
                     is Ytdlp.Line.About -> { infos[l.number] = l.info; return@run false }
+                    is Ytdlp.Line.Chapters -> { infos.computeIfPresent(l.number) { _, i -> i.copy(chapters = l.names) }; return@run false }
                     is Ytdlp.Line.Progress -> {
                         room(l)
                         listener.state("받는 중"); listener.progress(l.fraction) }
@@ -170,7 +173,7 @@ object Engine {
                     }
                 }
             }
-            if (!ok && Ytdlp.extrasFailed(output) && want.subs) return attempt(url, listener, want.copy(subs = false), had, folder, useLogin)
+            if (!ok) Ytdlp.less(output, want)?.let { return attempt(url, listener, it, had, folder, useLogin) }
             if (!ok) System.err.println("yt-dlp exit $code:\n$output")
             // Photos-only when video came through.
             val linked = Photos.linked(pages.all, url)
@@ -183,8 +186,8 @@ object Engine {
                     if (!ok && finished(work).isEmpty()) throw e
                     null // what is here must not be lost over this
                 }
-                if (!ok && finished(work).isEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label))
-            } else if (!ok && (finished(work).isEmpty() || !useLogin)) throw DownloadException(Ytdlp.explain(output, url, login?.label))
+                if (!ok && finished(work).isEmpty()) throw DownloadException(why ?: Ytdlp.explain(output, url, login?.label), Ytdlp.errors(output))
+            } else if (!ok && (finished(work).isEmpty() || !useLogin)) throw DownloadException(Ytdlp.explain(output, url, login?.label), Ytdlp.errors(output))
             if (Ytdlp.onAir(output) && finished(work).isEmpty()) throw DownloadException(Ytdlp.ON_AIR)
             return save(url, id, infos, want, work, had, listener, partial, about)
         } finally {
@@ -197,7 +200,7 @@ object Engine {
     fun remove(work: File) { for (i in 1..20) { if (work.deleteRecursively()) break; Thread.sleep(100) } }
 
     private suspend fun save(url: String, id: String, infos: Map<String, Info>, want: Want, work: File, had: List<File>, listener: Listener, partial: Boolean, about: Info? = null): Saved {
-        var made = withoutCopies(finished(work).filter { !want.sound || isSound(it) })
+        var made = results(work, want.sound, !partial)
         if (made.isEmpty()) throw DownloadException(if (want.sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다")
         if (want.pick && made.size > 1) made = listener.choose(made)
         listener.state("저장하는 중")

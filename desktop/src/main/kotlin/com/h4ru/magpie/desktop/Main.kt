@@ -98,7 +98,7 @@ fun main(args: Array<String>) {
         LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Local.start(::show) { javax.swing.SwingUtilities.invokeLater(::quit) } } }
         LaunchedEffect(Unit) { Updater.watch() }
         LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Desk.watchClipboard(::show) } }
-        LaunchedEffect(Unit) { while (true) { withContext(Dispatchers.Default) { Desk.lib.subs.look() }; delay(10 * 60_000L) } }
+        LaunchedEffect(Unit) { while (true) { withContext(Dispatchers.Default) { Desk.lib.autoBackup(); Desk.lib.subs.look() }; delay(10 * 60_000L) } }
     }
     // Do not wait for a download thread: the installer may be waiting for this process to end.
     kotlin.system.exitProcess(0)
@@ -251,8 +251,8 @@ internal fun open(f: File) {
     }
 }
 
-private fun chooseDir(current: File): File? {
-    val chooser = JFileChooser(current).apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "저장 폴더" }
+internal fun chooseDir(current: File, title: String = "저장 폴더"): File? {
+    val chooser = JFileChooser(current).apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = title }
     return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }
 

@@ -439,4 +439,50 @@ class LibraryTest {
         assertNull(Ffmpeg.output(hangs.start(), 1))
         assertTrue(System.nanoTime() - began < 5_000_000_000L)
     }
+
+    @Test fun whatWaitsForItsTime() {
+        var charging = false
+        var waited = 0
+        val busy = mutableListOf<Boolean>()
+        val host = object : Fake() {
+            override fun charging() = charging
+            override fun waiting() { waited++ }
+            override fun busy(on: Boolean) { synchronized(busy) { busy += on } }
+        }
+        val lib = Library(host)
+        lib.prefs.start = com.h4ru.magpie.ui.Start.POWER
+        lib.add(listOf("https://a.com/1", "https://a.com/2"), Want())
+        wait { lib.items.all { it.asleep } }
+        assertTrue(lib.idle && waited == 2 && !busy.last())
+        // Goes on waiting after the app was ended.
+        val next = Library(host).apply { prefs.start = com.h4ru.magpie.ui.Start.POWER; addSaved(read(lib.items())); resume() }
+        wait { next.items.all { it.asleep } }
+        next.items.forEach { it.job!!.cancel() }
+        lib.items[0].now = true
+        wait { lib.items[0].files.isNotEmpty() && !lib.items[0].running }
+        assertTrue(lib.items[1].asleep)
+        charging = true
+        wait { lib.items[1].files.isNotEmpty() && !lib.items[1].running }
+        assertTrue(lib.items.none { it.waits })
+        assertEquals(listOf(false, true, true, false), listOf(0, 1, 6, 7).map(Library::night))
+    }
+
+    @Test fun backupsAreWrittenOnceAWeek() = runBlocking {
+        val kept = mutableMapOf<String, String>()
+        val written = mutableListOf<String>()
+        var works = true
+        val lib = Library(object : Fake() {
+            override fun get(key: String) = kept[key]
+            override fun put(key: String, value: String) { kept[key] = value }
+            override val backupFolder = "b"
+            override suspend fun writeBackup(name: String, text: String): Boolean { if (works) written += name; return works }
+        })
+        val day = 86_400_000L
+        val t = 1_800_000_000_000L
+        lib.autoBackup(t); lib.autoBackup(t + 6 * day); assertEquals(1, written.size)
+        works = false; lib.autoBackup(t + 7 * day); works = true
+        lib.autoBackup(t + 7 * day + 1000); assertEquals(1, written.size)
+        lib.autoBackup(t + 8 * day); assertEquals(2, written.size)
+        assertTrue(written.all(Library.BACKUP::matches))
+    }
 }

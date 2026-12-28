@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import com.h4ru.magpie.Info
 import com.h4ru.magpie.Kind
+import com.h4ru.magpie.DownloadException
 import com.h4ru.magpie.Links
+import com.h4ru.magpie.Report
 import com.h4ru.magpie.Places
 import com.h4ru.magpie.Want
 import com.h4ru.magpie.Ytdlp
@@ -82,6 +84,14 @@ class Item(val url: String, want: Want) {
     var sub: String? = null
     /** Files a backup knows that are not on this device, for [Library.adopt]. */
     var lost: List<Kept> = emptyList()
+    /** What the program that failed said, for [Report]. */
+    var said = ""
+    /** It waits for a broadcast to begin or for its time, and goes on doing so when the app is started again. */
+    var waits = false
+    /** It waits for the night or the charger: nothing has to be kept running for it. */
+    var asleep by mutableStateOf(false)
+    /** The user does not want to wait for that. */
+    var now = false
     /** Stopped by the user, to go on later. */
     var paused by mutableStateOf(false)
     /** The folder its pieces are in, while there are some; see [Host.pieces]. */
@@ -153,6 +163,20 @@ interface Host {
     val trash: Boolean get() = false
     /** False when it is still there. */
     fun delete(file: Kept): Boolean
+    /** Whether it is being charged, null where that is not known. */
+    fun charging(): Boolean? = null
+    /** Called when something begins to wait for [Start]. */
+    fun waiting() {}
+    /** The app, its system and its tools, for [Report]. */
+    suspend fun about(): String = ""
+
+    /** Where [Library.autoBackup] writes to, for the user to read; null when there is no such folder. */
+    val backupFolder: String? get() = null
+    fun chooseBackup() {}
+    fun endBackup() {}
+    /** Writes [text] as [name] there and keeps only the newest [Library.BACKUPS] of those. False when that failed. */
+    suspend fun writeBackup(name: String, text: String): Boolean = false
+
     /** Called when the first download starts and when the last one ends. */
     fun busy(on: Boolean) {}
     fun finished(item: Item) {}
@@ -200,6 +224,9 @@ enum class Sort(val label: String) {
     }.let { all -> if (this == NEW) all else all.sortedByDescending { it.running } }
 }
 
+/** When downloads may start. */
+enum class Start(val label: String) { ANY("바로"), NIGHT("밤에만 (새벽 1시~7시)"), POWER("충전 중에만") }
+
 /** Values kept between runs that the screen follows. */
 class Prefs(private val host: Host) {
     private inner class Value<T>(private val key: String, private val text: (T) -> String, first: T) {
@@ -226,15 +253,18 @@ class Prefs(private val host: Host) {
     var extension by flag("extension")
     /** Android: wait for a network that costs nothing. */
     var wifi by flag("wifi")
+    var start by Value("start", Start::name, Start.entries.firstOrNull { it.name == host.get("start") } ?: Start.ANY)
     /** Android: ask for the fingerprint. */
     var lock by flag("lock")
 
-    fun backup(): JSONObject = JSONObject().put("want", want.json()).put("ask", ask).put("parallel", parallel).put("retry", retry).put("grid", grid).put("sort", sort.name).put("clip", clip).put("wifi", wifi)
+    fun backup(): JSONObject = JSONObject().put("want", want.json()).put("ask", ask).put("parallel", parallel).put("retry", retry).put("grid", grid).put("sort", sort.name).put("clip", clip).put("wifi", wifi).put("start", start.name)
 
     fun restore(o: JSONObject) {
         o.optJSONObject("want")?.let { want = Want.of(it) }
         ask = o.optBoolean("ask", ask); parallel = o.optInt("parallel", parallel).coerceIn(1, 5); retry = o.optBoolean("retry", retry)
         sort = Sort.entries.firstOrNull { it.name == o.optString("sort") } ?: sort
+        // Not every device knows whether it is charged.
+        Start.entries.firstOrNull { it.name == o.optString("start") && (it != Start.POWER || host.charging() != null) }?.let { start = it }
         grid = o.optBoolean("grid", grid); clip = o.optBoolean("clip", clip); wifi = o.optBoolean("wifi", wifi)
     }
 }
@@ -245,7 +275,7 @@ class Library(val host: Host) {
     /** As they are now. Several threads change the list, and one that goes through it must not meet that. */
     val items: List<Item> get() = list.toList()
     /** Nothing would be lost if the app ended now. */
-    val idle get() = items.none { it.running || it.making != null }
+    val idle get() = items.none { it.running && !it.asleep || it.making != null }
     val prefs = Prefs(host)
     private val slots = Slots { prefs.parallel } // sites block who asks for much at once
 
@@ -310,8 +340,45 @@ class Library(val host: Host) {
         start(item)
     }
 
-    /** Starts again what subscriptions were downloading when the app was ended. */
-    fun resume() = items.filter { it.auto && it.error == CUT }.forEach(::start)
+    /** Starts again what subscriptions were downloading, and what was waiting for its time, when the app was ended. */
+    fun resume() = items.filter { (it.auto || it.waits) && it.error == CUT }.forEach(::start)
+
+    private fun open(): Boolean = when (prefs.start) {
+        Start.ANY -> true
+        Start.NIGHT -> night(java.time.LocalTime.now().hour)
+        Start.POWER -> host.charging() != false
+    }
+
+    /** Returns when downloads may start. */
+    private suspend fun untilOpen(item: Item) {
+        if (item.now || open()) return
+        item.state = if (prefs.start == Start.NIGHT) "새벽 1시를 기다리는 중" else "충전을 기다리는 중"
+        item.waits = true
+        item.asleep = true
+        save()
+        host.waiting()
+        if (idle) host.busy(false)
+        // By the clock and not by one long delay: a phone that sleeps does not count.
+        try { while (!item.now && !open()) delay(2000) } finally { item.asleep = false }
+        item.waits = false
+        host.busy(true)
+    }
+
+    /** What the user can send along when [item] does not work. */
+    suspend fun report(item: Item) = Report.of(host.about(), item.url, item.error.orEmpty(), item.said)
+
+    /** Writes a backup once a week, when there is a folder for it. */
+    suspend fun autoBackup(time: Long = System.currentTimeMillis()) {
+        if (host.backupFolder == null || time - (host.get(BACKED)?.toLongOrNull() ?: 0) < WEEK) return
+        val day = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString().replace("-", "")
+        val done = host.writeBackup("magpie-backup-$day.json", backup())
+        // The folder may be on a drive that is not there now: ask again tomorrow.
+        host.put(BACKED, "${if (done) time else time - WEEK + 86_400_000L}")
+        if (!done) host.say("자동 백업을 저장하지 못했습니다. 설정에서 백업 폴더를 확인해 주세요")
+    }
+
+    /** After another folder was chosen: the first backup is made at once. */
+    fun backupNow() = host.scope.launch { host.put(BACKED, "0"); autoBackup(); if ((host.get(BACKED)?.toLongOrNull() ?: 0) > System.currentTimeMillis() - 60_000) host.say("백업을 저장했습니다. 이제 일주일마다 저장합니다") }
 
     /** What did not come and was not stopped by the user. */
     val failed get() = items.filter { !it.running && it.making == null && it.error != null && it.error != STOPPED }
@@ -331,6 +398,8 @@ class Library(val host: Host) {
     @Synchronized fun start(item: Item) {
         if (item.running) return
         item.error = null
+        item.said = ""
+        item.now = false
         item.paused = false
         item.tried = System.currentTimeMillis()
         if (item.work == null) item.work = UUID.randomUUID().toString()
@@ -361,6 +430,7 @@ class Library(val host: Host) {
             try {
                 var tries = 0
                 while (true) try {
+                    untilOpen(item)
                     val got = slots.use(item) { host.download(item, listener) }
                     // Not from the start of the download: something may have been made in the meantime.
                     change(item) {
@@ -370,6 +440,15 @@ class Library(val host: Host) {
                     }
                     break
                 } catch (e: Exception) {
+                    if (e !is CancellationException && item.want.live && Ytdlp.upcoming(e.message.orEmpty())) {
+                        item.progress = null
+                        item.state = e.message + ". 기다렸다가 녹화합니다"
+                        item.waits = true
+                        save()
+                        val until = System.currentTimeMillis() + Ytdlp.again(e.message!!) * 60_000L
+                        while (System.currentTimeMillis() < until) delay(5000)
+                        continue
+                    }
                     if (e is CancellationException || !prefs.retry || tries >= RETRY.size || !Ytdlp.passing(e.message.orEmpty())) throw e
                     val minutes = RETRY[tries++]
                     item.progress = null
@@ -380,10 +459,12 @@ class Library(val host: Host) {
                 item.error = if (closing) CUT else if (item.paused) null else STOPPED
             } catch (e: Exception) {
                 e.printStackTrace()
+                item.said = ((e as? DownloadException)?.said ?: "$e").take(1500)
                 item.error = e.message ?: "받지 못했습니다"
                 logins.failed(item.url, item.error!!)
             } finally {
                 // While it still counts as running, or another that ends now would tell of all but this one.
+                if (!closing) item.waits = false
                 val gathers = item.auto && !item.paused && item.error != STOPPED
                 if (gathers) synchronized(this@Library) { fresh += item }
                 item.progress = null
@@ -482,7 +563,7 @@ class Library(val host: Host) {
     private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial).put("most", i.most)
         // Read again only when the app was closed in the middle.
         .put("error", if (i.running) CUT else i.error)
-        .put("account", i.account).put("words", i.words.ifEmpty { null })
+        .put("waits", i.waits.takeIf { it }).put("said", i.said.ifEmpty { null }).put("account", i.account).put("words", i.words.ifEmpty { null })
         .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added).put("auto", i.auto)
         .put("paused", i.paused).put("work", i.work).put("tried", i.tried).put("sub", i.sub).put("lost", JSONArray(i.lost.map(Kept::json)))
         .put("files", JSONArray(i.files.map(Kept::json)))
@@ -520,6 +601,8 @@ class Library(val host: Host) {
             work = s("work")?.takeIf(FOLDER::matches)
             tried = o.optLong("tried")
             sub = s("sub")
+            waits = o.optBoolean("waits")
+            said = s("said").orEmpty()
             account = s("account")
             words = s("words").orEmpty()
             tags = strings(o.optJSONArray("tags"))
@@ -539,6 +622,12 @@ class Library(val host: Host) {
     private fun strings(a: JSONArray?) = a?.let { (0 until it.length()).map(it::optString) }.orEmpty()
 
     companion object {
+        /** So many are kept in the folder for them. */
+        const val BACKUPS = 5
+        val BACKUP = Regex("""magpie-backup-\d{8}\.json""")
+        private const val BACKED = "backed"
+        private const val WEEK = 7 * 86_400_000L
+        fun night(hour: Int) = hour in 1..6
         const val PARTIAL = "일부는 받지 못했습니다"
         fun cutText(most: Int) = "앞의 ${most}개까지만 받았습니다. 더 있을 수 있습니다"
         fun gatheredText(items: List<Item>): String {

@@ -422,11 +422,14 @@ fun Library.importBackup(text: String) = host.say(restoreBackup(text)?.let { "�
 fun ListSettings(lib: Library, shell: Shell) {
     fun show(d: @Composable (() -> Unit) -> Unit) { shell.dialog = { d { shell.dialog = null } } }
     SettingRow("구독", if (lib.subs.all.isEmpty()) "새로 올라오면 저절로 받기" else "${lib.subs.all.size}개") { show { SubsDialog(lib, it) } }
+    lib.items.filter { it.asleep }.let { w -> if (w.isNotEmpty()) SettingRow("때를 기다리는 것 지금 받기", "${w.size}개") { w.forEach { it.now = true } } }
     SettingRow("받은 통계") { show { StatsDialog(lib.items, it) } }
     if (lib.failed.isNotEmpty()) SettingRow("실패한 것 모두 다시 시도", "${lib.failed.size}개") { lib.retryAll() }
     SettingRow("같은 파일 정리") { show { CopiesDialog(lib, it) } }
     SettingRow("저장 폴더에서 목록 되살리기") { lib.host.beforeStrays { show { StraysDialog(lib, it) } } }
     SettingRow("백업 만들기", "설정·목록·구독 (로그인과 파일은 빼고)") { lib.host.export("magpie-backup.json") }
     SettingRow("백업 불러오기") { lib.host.import() }
+    SettingRow("매주 자동 백업", lib.host.backupFolder ?: "폴더 고르기") { lib.host.chooseBackup() }
+    if (lib.host.backupFolder != null) SettingRow("자동 백업 끄기") { lib.host.endBackup() }
     SettingRow("받은 목록 비우기", "즐겨찾기, 비공개로 받은 것과 파일은 남습니다", enabled = lib.items.any(lib::clears)) { lib.clear() }
 }

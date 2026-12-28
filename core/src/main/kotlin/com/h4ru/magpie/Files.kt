@@ -30,9 +30,27 @@ private val UNFINISHED = Regex(""".*(\.part|\.ytdl|\.part-Frag.*|_\d{5}\.(f.+|te
 
 /** The whole files in [dir]. After a failure yt-dlp leaves others there too. */
 fun finished(dir: File): List<File> =
-    dir.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !UNFINISHED.matches(it.name) }.sortedBy { it.name }
+    dir.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && !UNFINISHED.matches(it.name) && COVER !in it.name }.sortedBy { it.name }
 
-open class DownloadException(message: String) : Exception(message)
+private const val COVER = "_cover."
+/** Put behind a file's number when it is a part of that file or its cover. */
+private val EXTRA = Regex("""(.*)_(ch(\d+)|cover)""")
+
+/**
+ * What is to be saved from [dir]. A video that was split comes as its parts only, except when that may not have been done to the [end].
+ * Covers alone are nothing.
+ */
+fun results(dir: File, sound: Boolean, end: Boolean): List<File> {
+    val all = finished(dir).filter { !sound || isSound(it) }
+    fun whole(f: File) = EXTRA.matchEntire(f.nameWithoutExtension)?.groupValues?.get(1)
+    // One part alone is the video itself: where advertisements were cut out, yt-dlp takes what is left for a chapter.
+    val parts = all.mapNotNull(::whole).groupingBy { it }.eachCount()
+    val kept = withoutCopies(all.filter { f -> whole(f).let { w -> if (w == null) !end || (parts[f.nameWithoutExtension] ?: 0) < 2 else parts.getValue(w) > 1 } })
+    return if (kept.isEmpty()) kept else kept + dir.listFiles().orEmpty().filter { COVER in it.name && it.length() > 0 && kindOf(it.name) == Kind.PHOTO && !it.name.contains(".part") }.sortedBy { it.name }
+}
+
+/** [said]: what the program that failed wrote, in English and for [Report] only. */
+open class DownloadException(message: String, val said: String = "") : Exception(message)
 
 /** The files came but could not be saved. Asking the site again does not help. */
 class SaveException(message: String) : DownloadException(message)
@@ -46,7 +64,7 @@ fun kindOf(name: String): Kind = name.substringAfterLast('.', "").lowercase().le
 /** A file to be saved as [name] in [folder], which is below the save folder and may be empty. */
 class Ready(val file: File, val name: String, val folder: String)
 
-private val NUMBER = Regex(""".*_(\d{5})\.\w+""")
+private val NUMBER = Regex(""".*_(\d{5})(?:_ch\d+|_cover)?\.\w+""")
 
 /**
  * Names and places for [files]. [infos] has what yt-dlp told by file number and gallery-dl by file name, [other] is for the rest.
@@ -55,11 +73,24 @@ private val NUMBER = Regex(""".*_(\d{5})\.\w+""")
 fun ready(files: List<File>, infos: Map<String, Info>, other: Info, want: Want, work: File): List<Ready> {
     fun info(f: File) = infos[f.name] ?: NUMBER.matchEntire(f.name)?.groupValues?.get(1)?.let(infos::get) ?: infos.values.firstOrNull() ?: other
     val used = HashMap<String, Int>()
+    val numbers = HashMap<String, Int>()
     val out = files.map { f ->
         val info = info(f)
         val folder = info.folder(want.folders)
-        val n = used.merge("$folder/${info.fileName(f.name, want.naming).substringBeforeLast('.')}", 1, Int::plus)!!
-        Ready(f, info.fileName(f.name, want.naming, n), folder)
+        val extra = EXTRA.matchEntire(f.nameWithoutExtension)
+        // What belongs to one video is called as it is.
+        val stem = extra?.groupValues?.get(1) ?: f.nameWithoutExtension
+        val old = "$stem.${f.extension}"
+        fun number() = used.merge("$folder/${info.fileName(old, want.naming).substringBeforeLast('.')}", 1, Int::plus)!!
+        val n = if (extra == null) number().also { numbers[stem] = it } else numbers.getOrPut(stem, ::number)
+        val name = info.fileName(old, want.naming, n)
+        if (extra == null) return@map Ready(f, name, folder)
+        val chapter = extra.groupValues[3].toIntOrNull()
+        val end = if (chapter == null) "표지" else listOf("%02d".format(chapter), Info.safe(info.chapters.getOrNull(chapter - 1).orEmpty(), 50)).filter { it.isNotEmpty() }.joinToString(" ")
+        // Linux and Android count bytes: 255 at most.
+        var words = name.substringBeforeLast('.')
+        while ("${words}_$end".toByteArray().size > 230) words = words.dropLast(if (words.last().isLowSurrogate()) 2 else 1)
+        Ready(f, "${words.trimEnd()}_$end.${f.extension}", folder)
     }
     if (!want.text) return out
     // By what is written: the pictures of an album may each have a number of their own.

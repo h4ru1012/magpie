@@ -91,6 +91,7 @@ class SiteEngine(context: Context) {
                         if (live) Ytdlp.recorded(line)?.let { listener.state("녹화 중 $it"); return@execute }
                         when (val l = Ytdlp.read(line)) {
                             is Ytdlp.Line.About -> infos[l.number] = l.info
+                            is Ytdlp.Line.Chapters -> infos.computeIfPresent(l.number) { _, i -> i.copy(chapters = l.names) }
                             is Ytdlp.Line.Progress -> {
                                 if (l.left > app.noBackupFilesDir.usableSpace) { tooBig = l.total; quit(id) }
                                 report(line, percent, listener)
@@ -122,7 +123,7 @@ class SiteEngine(context: Context) {
             }
             if (skipped && want.live) {
                 // The other videos of a list are saved first: the recording may take hours.
-                val here = whole(work, sound)
+                val here = whole(work, sound, error == null)
                 if (here.isEmpty()) return attempt(url, want, useLogin, listener, folder, store, live = true)
                 keep(here)
                 return try { attempt(url, want, useLogin, listener, folder, store, live = true) || error != null } catch (e: ExtractException) {
@@ -138,7 +139,7 @@ class SiteEngine(context: Context) {
             }
             if (live && finished(work).isNotEmpty()) error = null
             // The video is worth more than its subtitles.
-            error?.let { if (want.subs && Ytdlp.extrasFailed(it)) return attempt(url, want.copy(subs = false), useLogin, listener, folder, store) }
+            error?.let { e -> Ytdlp.less(e, want)?.let { return attempt(url, it, useLogin, listener, folder, store) } }
 
             val photos = post?.photos?.takeIf { !sound } ?: Photos.find(pages.all, url)
             val ok = error == null || photos.isNotEmpty() && Ytdlp.noVideo(error)
@@ -180,10 +181,10 @@ class SiteEngine(context: Context) {
                     "$e" // what is here must not be lost over this
                 }
                 if (count == 0) Log.w("Magpie", "gallery-dl: ${said.takeLast(1500)}")
-                if (!ok && finished(work).isEmpty()) throw ExtractException(Gallery.explain(said, site.takeIf { linked == null }) ?: Ytdlp.explain(error.orEmpty(), url, site))
-            } else if (!ok && finished(work).isEmpty()) throw ExtractException(Ytdlp.explain(error.orEmpty(), url, site))
+                if (!ok && finished(work).isEmpty()) throw ExtractException(Gallery.explain(said, site.takeIf { linked == null }) ?: Ytdlp.explain(error.orEmpty(), url, site), Ytdlp.errors(error.orEmpty()))
+            } else if (!ok && finished(work).isEmpty()) throw ExtractException(Ytdlp.explain(error.orEmpty(), url, site), Ytdlp.errors(error.orEmpty()))
 
-            val files = whole(work, sound)
+            val files = whole(work, sound, !partial)
             if (files.isEmpty()) throw ExtractException(if (sound) "받을 소리가 없습니다" else "받을 사진이나 영상이 없습니다")
             keep(files)
             return partial
@@ -194,7 +195,7 @@ class SiteEngine(context: Context) {
         }
     }
 
-    private suspend fun whole(work: File, sound: Boolean) = withContext(Dispatchers.IO) { withoutCopies(finished(work).filter { !sound || isSound(it) }) }.filter { Downloads.mime(it.name) != null }
+    private suspend fun whole(work: File, sound: Boolean, end: Boolean) = withContext(Dispatchers.IO) { results(work, sound, end) }.filter { Downloads.mime(it.name) != null }
 
     /** Ends yt-dlp and the ffmpeg it started, which would go on without it. The folder named [id] is in the command line of both. */
     private fun quit(id: String) {
@@ -279,6 +280,8 @@ class SiteEngine(context: Context) {
         when (val l = Ytdlp.read(line)) {
             is Ytdlp.Line.Title -> listener.title(l.text)
             Ytdlp.Line.Merging -> { listener.state("영상과 소리 합치는 중"); listener.progress(null) }
+            Ytdlp.Line.Cutting -> { listener.state("광고 구간을 빼는 중"); listener.progress(null) }
+            Ytdlp.Line.Splitting -> { listener.state("챕터별로 나누는 중"); listener.progress(null) }
             Ytdlp.Line.Extracting -> { listener.state("소리만 꺼내는 중"); listener.progress(null) }
             is Ytdlp.Line.Progress -> { listener.state("받는 중"); listener.progress((percent / 100f).coerceIn(0f, 1f)) }
             else -> {}
