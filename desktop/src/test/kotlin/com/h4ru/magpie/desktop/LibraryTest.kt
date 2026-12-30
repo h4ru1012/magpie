@@ -32,7 +32,9 @@ import com.h4ru.magpie.ui.Sort
 import com.h4ru.magpie.ui.Making
 import com.h4ru.magpie.ui.UpdateBanner
 import com.h4ru.magpie.ui.Viewer
+import com.h4ru.magpie.ui.Shell
 import com.h4ru.magpie.ui.convert
+import com.h4ru.magpie.ui.itemActions
 import com.h4ru.magpie.ui.odd
 import com.h4ru.magpie.ui.toJpeg
 import com.h4ru.magpie.ui.removeCopies
@@ -103,6 +105,32 @@ class LibraryTest {
         assertEquals(listOf("https://a.com/1"), lib.again?.first); lib.answered()
         assertEquals(listOf("https://a.com/2"), lib.again?.first); lib.answered()
         assertNull(lib.again)
+    }
+
+    @Test fun whatIsHereCanBeDownloadedAgain() {
+        var fails = false
+        val lib = Library(object : Fake() {
+            override suspend fun download(item: Item, listener: Listener): Got { if (fails) throw com.h4ru.magpie.DownloadException("비공개입니다"); return super.download(item, listener) }
+        })
+        fun button(item: Item, there: Boolean = item.files.isNotEmpty()) = itemActions(lib, Shell(), item, there).singleOrNull { it.label == "다시 다운로드" }
+        val want = Want(height = 360, hidden = true)
+        lib.add(listOf("https://a.com/1"), want)
+        val old = lib.items.single()
+        wait { !old.running }
+        fails = true
+        button(old)!!.run()
+        wait { lib.items.size == 2 && lib.items.none { it.running } }
+        val new = lib.items.first()
+        assertEquals("비공개입니다" to want, new.error to new.want)
+        assertEquals(null to 1, old.error to old.files.size) // it does not lose what it has
+        assertNull(button(new)) // this one has "다시 시도"
+        // Without its file the item itself is downloaded.
+        fails = false
+        button(old, there = false)!!.run()
+        wait { !old.running }
+        assertEquals(2, lib.items.size)
+        // A file without a link cannot be.
+        assertNull(button(Item("file:a", want).apply { files = listOf(Kept("a", "a.mp4", Kind.VIDEO, 1)) }))
     }
 
     @Test fun whatWasMadeDuringADownloadStays() {

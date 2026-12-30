@@ -303,7 +303,7 @@ internal fun ItemRow(lib: Library, shell: Shell, item: Item) {
     )
 }
 
-private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean): List<Action> {
+internal fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean): List<Action> {
     val host = lib.host
     if (item.running) return buildList {
         // What is on air cannot be gone on with later.
@@ -315,9 +315,11 @@ private fun itemActions(lib: Library, shell: Shell, item: Item, there: Boolean):
     item.making?.let { return listOf(Action("변환 멈추기") { item.makingJob?.cancel() }) }
     return buildList {
         if (item.linked && (item.error != null || item.partial)) add(Action(if (item.left > 0) "이어받기" else if (item.error != null) "다시 시도" else "빠진 것 다시 받기") { lib.start(item) })
-        if (item.linked && item.error == null && !item.partial && !there) add(Action(if (item.paused) "이어받기" else "다시 받기") { lib.start(item) })
+        if (item.linked && item.error == null && !item.partial && !there) add(Action(if (item.paused) "이어받기" else "다시 다운로드") { lib.start(item) })
         if (item.error != null) add(Action("오류 복사", more = item.files.isNotEmpty()) { host.scope.launch { host.copy(lib.report(item)); host.say("앱 버전과 오류를 복사했습니다. 로그인 정보는 들어 있지 않습니다") } })
         if (there) add(Action("열기") { view(lib, shell, item) })
+        // As one more item: the file that is here stays, also when the new try fails.
+        if (there && item.linked && item.error == null && !item.partial && !item.paused) add(Action("다시 다운로드") { lib.add(listOf(item.url), item.want) })
         if (there) addAll(host.actions(listOf(item)))
         add(Action(if (item.fav) "즐겨찾기 풀기" else "즐겨찾기", more = true) { lib.change(item) { fav = !fav } })
         add(Action("여러 개 고르기", more = true) { shell.mark(item) })
