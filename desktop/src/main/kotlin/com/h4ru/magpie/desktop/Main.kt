@@ -88,7 +88,7 @@ fun main(args: Array<String>) {
             Item("끝내기", onClick = ::quit)
         }
         Window(
-            onCloseRequest = { if (prefs.tray && isTraySupported) open = false else quit() },
+            onCloseRequest = { if (prefs.tray && isTraySupported) { Desk.quiet?.invoke(); open = false } else quit() },
             state = rememberWindowState(size = DpSize(560.dp, 760.dp)), visible = open, title = Paths.appName, icon = icon,
         ) {
             MagpieTheme(isSystemInDarkTheme()) { Box(Modifier.fillMaxSize().dragAndDropTarget({ true }, remember { Dropped })) { Screen() } }

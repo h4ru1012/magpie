@@ -101,6 +101,11 @@ object Desk : Host {
 
     override fun look(at: String) = File(at).let { Kept(at, it.name, kindOf(it.name), it.length()) }
     override fun exists(file: Kept) = File(file.at).isFile
+    /** Without links to folders in it. */
+    override fun id(file: Kept): String = runCatching { File(file.at).toPath().toRealPath().toString() }.getOrDefault(file.at)
+
+    /** Stops what is being played; set while there is a player. */
+    @Volatile var quiet: (() -> Unit)? = null
     override val trash by lazy { runCatching { Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH) }.getOrDefault(false) }
     override fun delete(file: Kept) = File(file.at).let { f -> if (trash) runCatching { Desktop.getDesktop().moveToTrash(f) }.getOrDefault(false) && !f.exists() else f.delete() }
 
@@ -114,10 +119,10 @@ object Desk : Host {
     }
 
     override suspend fun strays(known: List<Kept>): List<Kept> = withContext(Dispatchers.IO) {
-        val have = known.map { File(it.at) }.toSet()
+        val have = known.map { File(id(it)) }.toSet()
         // As deep as [Folders] goes. Hidden ones are being written.
-        Settings.saveDir.walk().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") && (isMedia(it.name) || it.extension == "txt") && it !in have && it.length() > 0 }
-            .sortedByDescending { it.lastModified() }.map { look(it.path) }.toList()
+        Settings.saveDir.walk().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") && (isMedia(it.name) || it.extension == "txt") && it.length() > 0 }
+            .sortedByDescending { it.lastModified() }.map { look(it.path) }.filter { File(id(it)) !in have }.toList()
     }
 
     override fun logins() = (Login.all + Login.customs()).filter { it.loggedIn }.map { Account(it.domain, it.label, it.until) }

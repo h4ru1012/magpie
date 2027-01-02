@@ -36,19 +36,29 @@ object Community {
         val title = data.optJSONObject("metadata")?.optJSONObject("channelMetadataRenderer")?.optString("title").orEmpty()
         val version = Regex(""""INNERTUBE_CLIENT_VERSION":"([\d.]+)"""").find(html)?.groupValues?.get(1)
         val out = LinkedHashMap<String, Listing.Entry>()
-        var next = page(data, out)
-        while (next != null && version != null && out.size < most) {
+        if (version != null) follow(page(data, out), out, most) { next ->
             goOn()
-            val before = out.size
             val body = JSONObject().put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", version).put("hl", "ko"))).put("continuation", next)
             // What is there already is worth more than the rest.
-            val more = try { Posts.answer("$HOME/youtubei/v1/browse?prettyPrint=false", body.toString(), "YouTube", own?.let(::signed).orEmpty()) } catch (_: DownloadException) { break }
-            next = runCatching { page(JSONObject(more), out) }.getOrNull()
-            if (out.size == before) break
+            try { Posts.answer("$HOME/youtubei/v1/browse?prettyPrint=false", body.toString(), "YouTube", own?.let(::signed).orEmpty()) } catch (_: DownloadException) { null }
         }
         return Listing(if (title.isEmpty()) "게시물" else "$title 게시물", out.values.take(most), emptyMap(), 0, 0)
     }
 
+    /** Reads on from [first] until there are [most]. A page of nothing but words adds none, and older posts may still have pictures. */
+    internal fun follow(first: String?, out: MutableMap<String, Listing.Entry>, most: Int, ask: (String) -> String?) {
+        var next = first
+        var empty = 0
+        while (next != null && out.size < most && empty < EMPTY) {
+            val before = out.size
+            val more = ask(next) ?: return
+            next = runCatching { page(JSONObject(more), out) }.getOrNull()?.takeIf { it != next }
+            empty = if (out.size == before) empty + 1 else 0
+        }
+    }
+
+    /** So many pages in a row without anything to download are the end: about a hundred posts. */
+    private const val EMPTY = 10
     private const val HOME = "https://www.youtube.com"
     private fun cookie(cookies: String, name: String) = cookies.split(';').firstOrNull { it.trim().startsWith("$name=") }?.substringAfter('=')?.trim()?.ifEmpty { null }
     private fun key(cookies: String) = cookie(cookies, "SAPISID") ?: cookie(cookies, "__Secure-3PAPISID")

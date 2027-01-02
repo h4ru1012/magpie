@@ -11,4 +11,7 @@ object Pace {
         next = at + GAP
         return at - now
     }
+
+    /** How long to rest after [bytes] in [ms], so that it is no more than [rate] KB a second; 0 is no limit. */
+    fun rest(bytes: Long, ms: Long, rate: Int): Long = if (rate <= 0) 0 else (bytes * 1000 / (rate * 1024L) - ms).coerceAtLeast(0)
 }

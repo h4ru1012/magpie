@@ -497,6 +497,65 @@ class LibraryTest {
         assertEquals(listOf(false, true, true, false), listOf(0, 1, 6, 7).map(Library::night))
     }
 
+    @Test fun whatWaitedGoesOnAfterTheAppWasEnded() {
+        var charging = false
+        val go = CompletableDeferred<Unit>()
+        var history = ""
+        fun host(until: CompletableDeferred<Unit>) = object : Fake() {
+            override fun charging() = charging
+            override fun writeHistory(text: String) { history = text }
+            override suspend fun download(item: Item, listener: Listener): Got { until.await(); return super.download(item, listener) }
+        }
+        val lib = Library(host(go))
+        lib.prefs.start = com.h4ru.magpie.ui.Start.POWER
+        lib.prefs.parallel = 1
+        lib.add(listOf("https://a.com/1", "https://a.com/2"), Want())
+        wait { lib.items.all { it.asleep } }
+        charging = true
+        wait { lib.items.none { it.asleep } && lib.items.any { lib.place(it) == 1 } }
+        // Ended while one is being downloaded and the other is in the queue.
+        lib.save()
+        val done = CompletableDeferred(Unit)
+        val next = Library(host(done)).apply { prefs.start = com.h4ru.magpie.ui.Start.POWER; addSaved(read(org.json.JSONArray(history))); resume() }
+        wait { next.items.size == 2 && next.items.all { it.files.isNotEmpty() && !it.running } }
+        assertTrue(next.items.none { it.waits })
+        // The charger goes: the one in the queue does not begin.
+        charging = false
+        go.complete(Unit)
+        wait { lib.items.any { it.files.isNotEmpty() && !it.running } && lib.items.any { it.asleep } }
+        assertEquals(1, lib.items.count { it.files.isEmpty() })
+        lib.items.forEach { it.job!!.cancel() }
+    }
+
+    @Test fun aBroadcastDoesNotWaitForTheCharger() {
+        val off = object : Fake() { override fun charging() = false }
+        val lib = Library(off)
+        // Saved while it waited for its beginning.
+        val item = Item("https://a.com/1", Want(live = true)).apply { waits = true; airs = true; running = true }
+        lib.addSaved(listOf(item))
+        val next = Library(off).apply { prefs.start = com.h4ru.magpie.ui.Start.POWER; addSaved(read(lib.items())); resume() }
+        wait { next.items.single().files.isNotEmpty() && !next.items.single().running }
+        assertTrue(!next.items.single().airs)
+    }
+
+    @Test fun oneFileWithTwoAddressesIsNotDeleted() = runBlocking {
+        val gone = mutableSetOf<String>()
+        val lib = Library(object : Fake() {
+            override fun id(file: Kept) = file.at.substringAfter(':')
+            override fun exists(file: Kept) = id(file) !in gone
+            override fun delete(file: Kept) = gone.add(id(file))
+        })
+        val (a, same, copy) = listOf("media:1", "tree:1", "media:2").map { Kept(it, "a.mp4", Kind.VIDEO, 1) }
+        lib.addSaved(listOf(Item("https://a.com/1", Want()).apply { files = listOf(a) }, Item("https://a.com/2", Want()).apply { files = listOf(same) }, Item("https://a.com/3", Want()).apply { files = listOf(copy) }))
+        lib.removeCopies(listOf(listOf(a, same, copy))).join()
+        assertEquals(setOf("2"), gone.toSet())
+        assertEquals(listOf(a, same, a), lib.items.map { it.files.single() })
+        // Nor with one of the two items.
+        lib.removeWithFiles(listOf(lib.items[1])).join()
+        assertEquals(setOf("2"), gone.toSet())
+        assertEquals(2, lib.items.size)
+    }
+
     @Test fun backupsAreWrittenOnceAWeek() = runBlocking {
         val kept = mutableMapOf<String, String>()
         val written = mutableListOf<String>()

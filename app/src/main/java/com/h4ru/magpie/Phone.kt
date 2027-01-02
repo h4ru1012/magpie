@@ -184,10 +184,10 @@ class Phone private constructor(private val app: Context) : Host {
             val uri = found.videos.getOrNull(i)?.let { v ->
                 // By way of a file here, which the next try can go on with.
                 val file = File(folder(item), "$i.mp4")
-                downloads.fetch(v.url, file) { listener.progress((i + it) / count) }
+                downloads.fetch(v.url, file, want.rate) { listener.progress((i + it) / count) }
                 downloads.save(Ready(file, name(i), folder), want.hidden).also { file.delete() }
             }
-                ?: downloads.savePhoto(name(i), place, found.photos[i - found.videos.size])
+                ?: downloads.savePhoto(name(i), place, found.photos[i - found.videos.size], want.rate)
             files += look(uri.toString())
             listener.kept(files.last())
         }
@@ -200,7 +200,7 @@ class Phone private constructor(private val app: Context) : Host {
     private suspend fun covers(found: ParseResult.Found, want: Want, place: Place, name: (Int) -> String): List<Kept> = if (!want.cover) emptyList() else found.videos.mapIndexedNotNull { i, v ->
         val thumb = v.thumb ?: return@mapIndexedNotNull null
         listOf(thumb.substringBefore('?') + "?name=orig", thumb).firstNotNullOfOrNull { u ->
-            try { look(downloads.savePhoto(name(i).substringBeforeLast('.') + "_표지", place, u).toString()) } catch (_: java.io.IOException) { null } catch (e: ExtractException) { if (e is SaveException) throw e; null }
+            try { look(downloads.savePhoto(name(i).substringBeforeLast('.') + "_표지", place, u, want.rate).toString()) } catch (_: java.io.IOException) { null } catch (e: ExtractException) { if (e is SaveException) throw e; null }
         }
     }
 
@@ -215,7 +215,7 @@ class Phone private constructor(private val app: Context) : Host {
             listener.state("받는 중 ${i + 1}/$count")
             val url = found.videos.getOrNull(i)?.url ?: found.photos[i - found.videos.size]
             val file = File(dir, "${id}_%05d.".format(i + 1) + if (i < found.videos.size) "mp4" else downloads.photoType(url))
-            downloads.fetch(url, file) { listener.progress((i + it) / count) }
+            downloads.fetch(url, file, want.rate) { listener.progress((i + it) / count) }
             file
         }
         listener.progress(null)
@@ -297,16 +297,18 @@ class Phone private constructor(private val app: Context) : Host {
 
     override fun secret(file: Kept) = downloads.hidden(file.at) != null
     override fun exists(file: Kept) = downloads.exists(Uri.parse(file.at))
+    override fun id(file: Kept) = downloads.id(Uri.parse(file.at))
+    override fun apart(a: Kept, b: Kept) = downloads.apart(Uri.parse(a.at), Uri.parse(b.at))
     override fun delete(file: Kept): Boolean { downloads.delete(Uri.parse(file.at)); return !exists(file) }
     override fun busy(on: Boolean) = if (on) KeepAliveService.start(app) else KeepAliveService.stop(app)
 
     override val hides get() = true
 
-    override suspend fun strays(known: List<Kept>): List<Kept> {
-        // Android's own number of a file is the same however it is addressed.
-        fun id(at: String) = Uri.parse(at).let { if (it.authority == MediaStore.AUTHORITY) "media:${it.lastPathSegment}" else at }
-        val have = known.map { id(it.at) }.toSet()
-        return downloads.all().filter { it.bytes > 0 && id(it.at.toString()) !in have && (isMedia(it.name) || it.name.endsWith(".txt")) }.map { Kept(it.at.toString(), it.name, kindOf(it.name), it.bytes) }
+    override suspend fun strays(known: List<Kept>): List<Kept> = withContext(Dispatchers.IO) {
+        // One that is in the list by an address that no longer works counts as missing, so that it can be had back by the other.
+        val have = known.map { it.at }.toSet()
+        val ids = known.filter(::exists).map(::id).toSet()
+        downloads.all().filter { it.bytes > 0 && "${it.at}" !in have && downloads.id(it.at) !in ids && (isMedia(it.name) || it.name.endsWith(".txt")) }.map { Kept(it.at.toString(), it.name, kindOf(it.name), it.bytes) }
     }
 
     override fun beforeStrays(then: () -> Unit) { screen?.allowMedia(then) ?: then() }

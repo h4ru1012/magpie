@@ -91,6 +91,8 @@ class Item(val url: String, want: Want) {
     var said = ""
     /** It waits for a broadcast to begin or for its time, and goes on doing so when the app is started again. */
     var waits = false
+    /** The site said when its broadcast begins: that does not wait for the night or the charger. */
+    var airs = false
     /** It waits for the night or the charger: nothing has to be kept running for it. */
     var asleep by mutableStateOf(false)
     /** The user does not want to wait for that. */
@@ -156,6 +158,10 @@ interface Host {
 
     fun look(at: String): Kept
     fun exists(file: Kept): Boolean
+    /** The same for two addresses of one file, as far as that can be found out. */
+    fun id(file: Kept): String = file.at
+    /** Whether [a] and [b] are surely two files, so that one stays when the other is deleted. */
+    fun apart(a: Kept, b: Kept): Boolean = id(a) != id(b)
     /** Android: kept where only this app can get at it. */
     fun secret(file: Kept): Boolean = false
     /** The same for files with the same content, null when it cannot be read. */
@@ -348,7 +354,7 @@ class Library(val host: Host) {
     /** Starts again what subscriptions were downloading, and what was waiting for its time, when the app was ended. */
     fun resume() = items.filter { (it.auto || it.waits) && it.error == CUT }.forEach(::start)
 
-    private fun open(): Boolean = when (prefs.start) {
+    private fun open(item: Item): Boolean = item.now || item.airs || when (prefs.start) {
         Start.ANY -> true
         Start.NIGHT -> night(java.time.LocalTime.now().hour)
         Start.POWER -> host.charging() != false
@@ -356,7 +362,7 @@ class Library(val host: Host) {
 
     /** Returns when downloads may start. */
     private suspend fun untilOpen(item: Item) {
-        if (item.now || open()) return
+        if (open(item)) return
         item.state = if (prefs.start == Start.NIGHT) "새벽 1시를 기다리는 중" else "충전을 기다리는 중"
         item.waits = true
         item.asleep = true
@@ -364,8 +370,8 @@ class Library(val host: Host) {
         host.waiting()
         if (idle) host.busy(false)
         // By the clock and not by one long delay: a phone that sleeps does not count.
-        try { while (!item.now && !open()) delay(2000) } finally { item.asleep = false }
-        item.waits = false
+        try { while (!open(item)) delay(2000) } finally { item.asleep = false }
+        // It still [Item.waits] until it is here: the app may be ended in the middle of the night.
         host.busy(true)
     }
 
@@ -439,7 +445,8 @@ class Library(val host: Host) {
                 var tries = 0
                 while (true) try {
                     untilOpen(item)
-                    val got = slots.use(item) { host.download(item, listener) }
+                    // Its turn may come when the night is over or the charger is gone.
+                    val got = slots.use(item) { if (open(item)) host.download(item, listener) else null } ?: continue
                     // Not from the start of the download: something may have been made in the meantime.
                     change(item) {
                         files = if (got.partial) (files + got.files).distinctBy { it.at } else got.files + files.filter { it.made }
@@ -452,6 +459,7 @@ class Library(val host: Host) {
                         item.progress = null
                         item.state = e.message + ". 기다렸다가 녹화합니다"
                         item.waits = true
+                        item.airs = true
                         save()
                         val until = System.currentTimeMillis() + Ytdlp.again(e.message!!) * 60_000L
                         while (System.currentTimeMillis() < until) delay(5000)
@@ -472,7 +480,7 @@ class Library(val host: Host) {
                 logins.failed(item.url, item.error!!)
             } finally {
                 // While it still counts as running, or another that ends now would tell of all but this one.
-                if (!closing) item.waits = false
+                if (!closing) { item.waits = false; item.airs = false }
                 val gathers = item.auto && !item.paused && item.error != STOPPED
                 if (gathers) synchronized(this@Library) { fresh += item }
                 item.progress = null
@@ -546,7 +554,7 @@ class Library(val host: Host) {
     }
 
     /** Whether an item other than [item] has [file] too. */
-    fun shared(file: Kept, item: Item) = items.any { i -> i !== item && i.files.any { it.at == file.at } }
+    fun shared(file: Kept, item: Item) = items.any { i -> i !== item && i.files.any { it.at == file.at || it.name == file.name && it.bytes == file.bytes && !host.apart(it, file) } }
 
     /** Files that can be reached through this list only. */
     fun secret(item: Item) = item.files.any { host.secret(it) && host.exists(it) }
@@ -572,7 +580,7 @@ class Library(val host: Host) {
     private fun json(i: Item) = JSONObject().put("url", i.url).put("want", i.want.json()).put("title", i.title).put("partial", i.partial).put("most", i.most)
         // Read again only when the app was closed in the middle.
         .put("error", if (i.running) CUT else i.error)
-        .put("waits", i.waits.takeIf { it }).put("said", i.said.ifEmpty { null }).put("account", i.account).put("words", i.words.ifEmpty { null })
+        .put("waits", i.waits.takeIf { it }).put("airs", i.airs.takeIf { it }).put("said", i.said.ifEmpty { null }).put("account", i.account).put("words", i.words.ifEmpty { null })
         .put("fav", i.fav).put("tags", JSONArray(i.tags)).put("added", i.added).put("auto", i.auto)
         .put("paused", i.paused).put("work", i.work).put("tried", i.tried).put("sub", i.sub).put("lost", JSONArray(i.lost.map(Kept::json)))
         .put("files", JSONArray(i.files.map(Kept::json)))
@@ -611,6 +619,7 @@ class Library(val host: Host) {
             tried = o.optLong("tried")
             sub = s("sub")
             waits = o.optBoolean("waits")
+            airs = o.optBoolean("airs")
             said = s("said").orEmpty()
             account = s("account")
             words = s("words").orEmpty()

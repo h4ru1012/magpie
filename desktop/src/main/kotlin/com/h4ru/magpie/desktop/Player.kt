@@ -159,12 +159,15 @@ fun VideoPlayer(file: File, modifier: Modifier, play: Playback) {
                 p = Playing(file, { picture = it }, { t ->
                     if (!jumping) { time = t.toFloat(); play.at = t; play.jump()?.let { to -> jumping = true; thread(isDaemon = true) { synchronized(file) { if (!gone && on) go(to) else jumping = false } } } }
                 }) {
-                    play.whole?.let { to -> synchronized(file) { if (!gone) go(to) } } ?: run { on = false; time = 0f; play.at = 0.0; play.ended() }
+                    play.whole?.let { to -> synchronized(file) { if (!gone && on) go(to) } } ?: run { on = false; time = 0f; play.at = 0.0; play.ended() }
                 }
-                synchronized(file) { if (!gone) { player = p; length = p.facts.seconds.toFloat(); play.length = p.facts.seconds; p.play(play.from, play.speed) } }
+                synchronized(file) { if (!gone) { player = p; length = p.facts.seconds.toFloat(); play.length = p.facts.seconds; if (on) p.play(play.from, play.speed) } }
             }
         }
-        onDispose { synchronized(file) { gone = true; player?.stop() } }
+        // A window that goes to the tray keeps all that is in it.
+        val quiet = { synchronized(file) { on = false; player?.stop(); Unit } }
+        Desk.quiet = quiet
+        onDispose { synchronized(file) { gone = true; player?.stop() }; if (Desk.quiet === quiet) Desk.quiet = null }
     }
     fun toggle() { player?.let { if (on) it.stop() else it.play(time.toDouble(), play.speed); on = !on } }
     var speed by remember { mutableFloatStateOf(play.speed) }

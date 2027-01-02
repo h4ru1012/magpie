@@ -273,12 +273,13 @@ fun SavedOnXDialog(lib: Library, onClose: () -> Unit) {
 
 /** Keeps the first of each group, which takes the place of the others in the list. */
 fun Library.removeCopies(groups: List<List<Kept>>) = host.scope.launch {
-    val copies = groups.flatMap { it.drop(1) }
+    // Two addresses may lead to one file, which must not go.
+    val copies = withContext(Dispatchers.IO) { groups.flatMap { g -> g.drop(1).filter { host.apart(g[0], it) } } }
     var left = withContext(Dispatchers.IO) { copies.filter { host.exists(it) && !host.delete(it) } }
     // As in [removeWithFiles]: Android asks the user about what an earlier install has saved.
     if (left.isNotEmpty() && host.insist(left)) left = withContext(Dispatchers.IO) { left.filter { host.exists(it) && !host.delete(it) } }
-    val stay = left.map { it.at }.toSet()
-    val first = groups.flatMap { g -> g.drop(1).filter { it.at !in stay }.map { it.at to g[0] } }.toMap()
+    val gone = copies.map { it.at }.toSet() - left.map { it.at }.toSet()
+    val first = groups.flatMap { g -> g.drop(1).filter { it.at in gone }.map { it.at to g[0] } }.toMap()
     for (i in items) if (i.files.any { it.at in first }) change(i) { files = files.map { first[it.at] ?: it }.distinctBy { it.at } }
     host.say(if (left.isEmpty()) "같은 파일 ${copies.size}개를 정리했습니다" else "${left.size}개는 지우지 못했습니다")
 }
@@ -294,6 +295,7 @@ fun CopiesDialog(lib: Library, onClose: () -> Unit) {
             .flatMap { same -> same.groupBy { lib.host.hash(it) }.filterKeys { it != null }.values.filter { it.size > 1 } }
             // The first one stays: the one with the shortest name.
             .map { g -> g.sortedWith(compareBy({ it.name.length }, { it.name })) }
+            .map { g -> withContext(Dispatchers.IO) { g.take(1) + g.drop(1).filter { lib.host.apart(g[0], it) } } }.filter { it.size > 1 }
     }
     val extra = groups?.flatMap { it.drop(1) }.orEmpty()
     fun clean() { lib.removeCopies(groups.orEmpty()); onClose() }

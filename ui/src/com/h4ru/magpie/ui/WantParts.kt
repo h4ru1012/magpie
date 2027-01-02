@@ -121,7 +121,7 @@ fun WantDialog(lib: Library, links: List<String>, onCancel: () -> Unit, onStart:
         } catch (e: CancellationException) { throw e } catch (e: Exception) { why = e.message } finally { looking = false }
     }
     fun start() { if (can) onStart(if (entries.isEmpty()) url?.let(::listOf) ?: links else entries.map { it.url }.filter { it in chosen }, if (cutting) want.copy(from = a, to = b) else want) }
-    var find by remember { mutableStateOf("") }
+    var find by remember(url) { mutableStateOf("") } // another list has other titles
     val shown = Sieve(only = find).let { s -> entries.filter(s::takes) }
     fun size(h: Int?) = listing?.size(h)?.let { " · 약 ${sizeText(it)}" }.orEmpty()
 

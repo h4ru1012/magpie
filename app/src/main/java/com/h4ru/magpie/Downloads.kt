@@ -42,18 +42,18 @@ class Downloads(private val context: Context) {
     fun name(tweetId: String, author: String?, index: Int): String =
         listOf(author ?: "x", tweetId, "${index + 1}").joinToString("_").replace(Regex("[^A-Za-z0-9_-]"), "_") + ".mp4"
 
-    suspend fun savePhoto(name: String, place: Place, url: String): Uri {
+    suspend fun savePhoto(name: String, place: Place, url: String, rate: Int): Uri {
         val type = photoType(url)
-        return store(name.removeSuffix(".mp4") + ".$type", if (type == "jpg") "image/jpeg" else "image/$type", place) { fetch(url, it) {} }
+        return store(name.removeSuffix(".mp4") + ".$type", if (type == "jpg") "image/jpeg" else "image/$type", place) { fetch(url, it, rate) {} }
     }
 
     fun photoType(url: String) = url.substringAfter("format=", "jpg").substringBefore('&')
 
-    /** Into a file of the app. Goes on with what an earlier try left there. */
-    suspend fun fetch(url: String, to: File, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
+    /** Into a file of the app. Goes on with what an earlier try left there. [rate]: see [Want.rate]. */
+    suspend fun fetch(url: String, to: File, rate: Int, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
         if (to.isFile) return@withContext
         val part = File(to.path + ".part")
-        FileOutputStream(part, true).use { fetch(url, it, onProgress) }
+        FileOutputStream(part, true).use { fetch(url, it, rate, onProgress) }
         if (!part.renameTo(to)) throw IOException(to.name)
     }
 
@@ -179,7 +179,21 @@ class Downloads(private val context: Context) {
             media(MediaStore.Audio.Media.getContentUri(volume), Environment.DIRECTORY_MUSIC) +
             tree?.let { t -> runCatching { inside(t, DocumentsContract.buildDocumentUriUsingTree(t, DocumentsContract.getTreeDocumentId(t)), 2) }.getOrNull() }.orEmpty() +
             private.listFiles().orEmpty().filter { it.name !in saving }.map { Found(FileProvider.getUriForFile(context, "com.h4ru.magpie.files", it), it.name, false, it.length(), it.lastModified()) }
-        all.sortedByDescending { it.time }
+        // The chosen folder may be one of the others, or in it.
+        all.sortedByDescending { it.time }.groupBy { id(it.at) }.values.map { same -> same.firstOrNull { it.at.authority == MediaStore.AUTHORITY } ?: same[0] }
+    }
+
+    /** What file [uri] leads to: Android's own number of it, which is the same however it is addressed, or else what is known. */
+    fun id(uri: Uri): String {
+        val media = if (uri.authority == MediaStore.AUTHORITY) uri else if (!DocumentsContract.isDocumentUri(context, uri)) return "$uri"
+            else runCatching { MediaStore.getMediaUri(context, uri) }.getOrNull() ?: return "document:${uri.authority}:${DocumentsContract.getDocumentId(uri)}"
+        return "media:${media.lastPathSegment}"
+    }
+
+    /** False when they are one file, or when that cannot be told: a document without a number may be any of those with one. */
+    fun apart(a: Uri, b: Uri): Boolean {
+        val (x, y) = id(a) to id(b)
+        return x != y && (hidden("$a") != null || hidden("$b") != null || x.substringBeforeLast(':', "") == y.substringBeforeLast(':', ""))
     }
 
     private fun children(tree: Uri, dir: Uri): List<Found> {
@@ -189,7 +203,7 @@ class Downloads(private val context: Context) {
         }.orEmpty()
     }
 
-    private suspend fun fetch(url: String, out: FileOutputStream, onProgress: (Float) -> Unit) {
+    private suspend fun fetch(url: String, out: FileOutputStream, rate: Int, onProgress: (Float) -> Unit) {
         var done = out.channel.size()
         var total = -1L
         var failures = 0
@@ -214,6 +228,8 @@ class Downloads(private val context: Context) {
                     }
                     out.channel.position(done)
                     val buffer = ByteArray(64 * 1024)
+                    val from = done
+                    val began = System.nanoTime()
                     c.inputStream.use { input ->
                         while (true) {
                             kotlin.coroutines.coroutineContext.ensureActive()
@@ -225,6 +241,7 @@ class Downloads(private val context: Context) {
                             }
                             done += n
                             if (total > 0) onProgress(done.toFloat() / total)
+                            Pace.rest(done - from, (System.nanoTime() - began) / 1_000_000, rate).let { if (it > 0) delay(it) }
                         }
                     }
                     if (total < 0) total = done // The server did not say; end of stream is the end.

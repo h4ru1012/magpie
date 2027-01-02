@@ -47,5 +47,13 @@ class CommunityTest {
         val o = org.json.JSONObject("""{"a":[${thread("UgkxAAAAAAAAAA", ""","backstageAttachment":{"backstageImageRenderer":{${image(1)}}}""")},${thread("UgkxWORDSONLY0", "")},${thread("UgkxBBBBBBBBBB", ""","backstageAttachment":{"videoRenderer":{"videoId":"sdqmf-ZuWJ4"}}""")},${next("right")}],"header":[${next("wrong")}]}""")
         assertEquals("right", Community.page(o, all))
         assertEquals(listOf("https://www.youtube.com/post/UgkxAAAAAAAAAA" to "[사진] 첫 줄", "https://www.youtube.com/post/UgkxBBBBBBBBBB" to "[영상] 첫 줄"), all.values.map { it.url to it.title })
+        // Pages of nothing but words are read over, but not for ever.
+        fun answer(post: String, token: String?) = """{"a":[${listOfNotNull(post, token?.let(::next)).joinToString(",")}]}"""
+        var n = 0
+        Community.follow("1", all, 300) { n++; if (it == "3") answer(thread("UgkxCCCCCCCCCC", ""","backstageAttachment":{"backstageImageRenderer":{${image(2)}}}"""), null) else answer(thread("UgkxWORDS0000$it", ""), "${it.toInt() + 1}") }
+        assertEquals(3 to 3, n to all.size)
+        n = 0
+        Community.follow("1", all, 300) { n++; answer(thread("UgkxWORDS0000$it", ""), "${it.toInt() + 1}") }
+        assertEquals(10, n)
     }
 }
